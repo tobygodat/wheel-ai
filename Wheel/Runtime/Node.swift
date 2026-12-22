@@ -1,0 +1,81 @@
+import Foundation
+
+nonisolated enum JSON: Codable, Hashable, Sendable {
+  case null, bool(Bool), number(Double), string(String), array([JSON]), object([String: JSON])
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.singleValueContainer()
+    if c.decodeNil() { self = .null }
+    else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+    else if let v = try? c.decode(Double.self) { self = .number(v) }
+    else if let v = try? c.decode(String.self) { self = .string(v) }
+    else if let v = try? c.decode([JSON].self) { self = .array(v) }
+    else { self = .object(try c.decode([String: JSON].self)) }
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.singleValueContainer()
+    switch self {
+    case .null: try c.encodeNil()
+    case .bool(let v): try c.encode(v)
+    case .number(let v): if let whole = Int(exactly: v) { try c.encode(whole) } else { try c.encode(v) }
+    case .string(let v): try c.encode(v)
+    case .array(let v): try c.encode(v)
+    case .object(let v): try c.encode(v)
+    }
+  }
+
+  subscript(key: String) -> JSON? { if case .object(let o) = self { o[key] } else { nil } }
+
+  var string: String? {
+    switch self {
+    case .string(let v): v
+    case .number(let v): v.formatted(.number.grouping(.never).precision(.fractionLength(0...6)))
+    case .bool(let v): v ? "true" : "false"
+    default: nil
+    }
+  }
+  var number: Double? { switch self { case .number(let v): v; case .string(let v): Double(v); default: nil } }
+  var bool: Bool? { switch self { case .bool(let v): v; case .number(let v): v != 0; default: nil } }
+  var array: [JSON]? { if case .array(let v) = self { v } else { nil } }
+
+  var text: String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return (try? String(decoding: encoder.encode(self), as: UTF8.self)) ?? "null"
+  }
+}
+
+/// One element of a mini app's screen, as plain data. The JavaScript side decides what to show;
+/// `NodeView` decides which SwiftUI control shows it.
+nonisolated struct Node: Decodable, Equatable, Identifiable, Sendable {
+  let id: String
+  let kind: String
+  let props: [String: JSON]
+  let kids: [Node]
+  let slots: [String: [Node]]
+  let on: [String]
+
+  subscript(_ name: String) -> JSON? { props[name] }
+  func string(_ name: String) -> String? { props[name]?.string }
+  func number(_ name: String) -> Double? { props[name]?.number }
+  func points(_ name: String) -> CGFloat? { number(name).map { CGFloat($0) } }
+  func flag(_ name: String) -> Bool { props[name]?.bool ?? false }
+  func handles(_ event: String) -> Bool { on.contains(event) }
+}
+
+/// What the JavaScript side hands back after anything runs.
+nonisolated struct Commit: Decodable, Sendable {
+  var tree: Node
+  var screens: [String: Node]
+  /// The app's data as JSON text, only when it changed.
+  var state: String?
+  /// One line for the library, such as "5 of 8 glasses".
+  var glance: String?
+}
+
+nonisolated struct Problem: Error, Equatable, Sendable, LocalizedError {
+  var message: String
+  var line = 0
+  var errorDescription: String? { line > 0 ? "\(message) (line \(line))" : message }
+}
