@@ -15,7 +15,7 @@
   ];
   const ALIASES = { onTap: "tap", onPress: "tap", action: "tap", onChange: "change", onSubmit: "submit", onDelete: "remove", onClose: "close", label: "text", title: "text", icon: "symbol" };
 
-  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1;
+  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null;
 
   const isNode = (x) => x !== null && typeof x === "object" && x.__node === true;
 
@@ -127,7 +127,8 @@
   g.every = (seconds, fn) => timer(seconds, true, fn);
   g.after = (seconds, fn) => timer(seconds, false, fn);
   g.now = () => Date.now();
-  g.uid = () => Math.random().toString(36).slice(2, 10);
+  // The rehearsal repeats the same taps many times, and the things they make need the same ids every time.
+  g.uid = () => nextId === null ? Math.random().toString(36).slice(2, 10) : "new" + nextId++;
   g.day = (when = Date.now()) => {
     const d = new Date(when);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -193,43 +194,44 @@
       });
       return JSON.stringify(ops);
     },
-    // Opens every link and sheet and works every control once, each from the same starting point.
+    // Opens every link and sheet and works every control once, nearest first, each from the same starting
+    // point. Running out of time then only costs the controls that are furthest in.
     // Returns the errors, so the agent hears about a broken button before the user does.
     rehearse() {
-      const start = JSON.stringify(state), look = JSON.stringify(ui), problems = new Set();
+      const start = JSON.stringify(state), look = JSON.stringify(ui), problems = new Set(), end = Date.now() + 2000;
       const reset = () => { state = JSON.parse(start); ui = JSON.parse(look); open = new Set(); timers = {}; };
+      // Draws before the first step, because a button works on the data it was drawn with.
+      const replay = (trail) => { reset(); nextId = 0; commit(); trail.forEach((step) => step()); };
       const attempt = (what, fn) => { try { fn(); } catch (e) { problems.add(`${what}: ${e.message}${e.line ? ` (line ${e.line})` : ""}`); return false; } return true; };
       const SAMPLE = { change: { TextField: "Test", TextArea: "Test", Toggle: true, Slider: 1, Stepper: 1 }, drag: { x: 10, y: 10, phase: "move" }, move: { from: 0, to: 0 } };
-      const visited = new Set();
-      const explore = (trail, depth) => {
-        reset();
-        if (!attempt("Drawing the screen", () => { for (const step of trail) step(); commit(); })) return;
+      const visited = new Set(), queue = [[]];
+      const explore = (trail) => {
+        if (!attempt("Drawing the screen", () => replay(trail))) return;
         const all = [];
         const walk = (n) => { all.push(n); n.kids.forEach(walk); Object.values(n.slots).forEach((s) => s.forEach(walk)); };
         const page = JSON.parse(commit());
         walk(page.tree); Object.values(page.screens).forEach(walk);
+        const work = (key, what, step) => {
+          if (visited.has(key) || visited.size > 400 || Date.now() > end) return;
+          visited.add(key);
+          if (attempt(what, () => { replay(trail); step(); }) && trail.length < 4) queue.push([...trail, step]);
+        };
         for (const n of all) {
+          if (n.kind === "Button" && n.props.disabled) continue;
           const name = `${n.kind}${n.props.text ? ` "${n.props.text}"` : ""}`;
           for (const event of n.on) {
             const id = n.id + ":" + event;
-            if (visited.has(id) || visited.size > 400) continue;
-            visited.add(id);
-            if (event === "draw") { attempt(name, () => wheel.frame(n.id, 300, 300, 0)); continue; }
-            const arg = event === "change" ? n.props.value ?? SAMPLE.change[n.kind] : event === "tap" && n.kind === "Canvas" ? { x: 10, y: 10 } : SAMPLE[event];
-            const step = () => { const fn = handlers[id]; if (fn) settle(fn(arg)); commit(); };
-            reset();
-            if (attempt(`${name} ${event}`, () => { for (const s of trail) s(); commit(); step(); }) && depth < 2) explore([...trail, step], depth + 1);
+            if (event === "draw") { work(id, name, () => wheel.frame(n.id, 300, 300, 0)); continue; }
+            const arg = event === "change" ? (n.props.value === "" ? null : n.props.value) ?? SAMPLE.change[n.kind] : event === "tap" && n.kind === "Canvas" ? { x: 10, y: 10 } : SAMPLE[event];
+            // The name is part of the key because a different button can turn up in the same place.
+            work(name + id, `${name} ${event}`, () => { const fn = handlers[id]; if (fn) settle(fn(arg)); commit(); });
           }
-          if (n.kind === "Link" && !visited.has(n.id)) {
-            visited.add(n.id);
-            const step = () => { open.add(n.id); commit(); };
-            reset();
-            if (attempt(`Opening ${name}`, () => { for (const s of trail) s(); commit(); step(); }) && depth < 2) explore([...trail, step], depth + 1);
-          }
+          if (n.kind === "Link") work(n.id, `Opening ${name}`, () => { open.add(n.id); commit(); });
         }
       };
-      explore([], 0);
+      while (queue.length && Date.now() < end) explore(queue.shift());
       reset();
+      nextId = null;
       return JSON.stringify([...problems].slice(0, 12));
     },
   });
