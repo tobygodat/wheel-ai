@@ -1,0 +1,36 @@
+import SwiftUI
+
+/// What the library knows about one mini app. Its code and data live beside this in their own files.
+nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
+  struct Version: Codable, Hashable, Identifiable, Sendable {
+    var id: Int
+    var request: String
+    var note: String
+    var date: Date
+    /// The version this one was made from. Missing means the one before it.
+    var from: Int?
+  }
+
+  var id: String
+  var name: String
+  var symbol: String
+  var color: String
+  var glance = ""
+  var created = Date.now
+  var current = 0
+  var versions: [Version] = []
+  /// What the person has let it use: "api.example.com" to load from a site, "linear" to read from a connector,
+  /// "linear/create_issue" to make that kind of change.
+  var allowed: Set<String> = []
+
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, allowed = "allowedSites" }
+
+  /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
+  var lineage: [Version] {
+    var line: [Version] = [], next = current
+    while let version = versions.first(where: { $0.id == next }) { line.insert(version, at: 0); next = version.from ?? version.id - 1 }
+    return line
+  }
+
+  var tint: Color { Palette.names[color] ?? .gray }
+}

@@ -1,0 +1,160 @@
+import Foundation
+import JavaScriptCore
+import Synchronization
+
+/// What a mini app may ask the phone to do. Everything else is out of its reach.
+nonisolated struct Host: Sendable {
+  var fail: @Sendable (Problem) -> Void = { _ in }
+  var haptic: @Sendable (String) -> Void = { _ in }
+  var copy: @Sendable (String) -> Void = { _ in }
+  var share: @Sendable (String) -> Void = { _ in }
+  var back: @Sendable () -> Void = {}
+  /// Title, message, button ("" for a plain notice), destructive, and a callback id.
+  var ask: @Sendable (String, String, String, Bool, Int?) -> Void = { _, _, _, _, _ in }
+  var get: @Sendable (String, Int) -> Void = { _, _ in }
+  /// Connector, tool, arguments as JSON text, and a callback id.
+  var tool: @Sendable (String, String, String, Int) -> Void = { _, _, _, _ in }
+  var open: @Sendable (String) -> Void = { _ in }
+  var timer: @Sendable (Int, Double, Bool) -> Void = { _, _, _ in }
+  var cancel: @Sendable (Int) -> Void = { _ in }
+}
+
+/// One mini app's JavaScript, on its own thread with nothing but `prelude.js` around it.
+///
+/// Calls are synchronous so a tap is on screen in the same frame. Generated code can loop forever,
+/// and iOS has no public way to stop JavaScriptCore, so the caller waits only up to a deadline and
+/// then gives up on this engine for good.
+///
+/// `@unchecked Sendable`: `context`, `wheel`, `thrown` and `callbacks` are touched only on `queue`.
+nonisolated final class Engine: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "wheel.engine", qos: .userInteractive)
+  private let stuck = Mutex(false)
+  private var context: JSContext!
+  private var wheel: JSValue!
+  private var thrown: Problem?
+  private var callbacks: [Int: JSValue] = [:]
+  private var nextCallback = 0
+
+  static let prelude: String = {
+    let url = Bundle.main.url(forResource: "prelude", withExtension: "js")!
+    return try! String(contentsOf: url, encoding: .utf8)
+  }()
+
+  init(code: String, host: Host) throws {
+    try run(within: 3) { [self] in
+      context = JSContext()
+      context.exceptionHandler = { [unowned self] _, error in
+        guard thrown == nil, let error else { return }
+        thrown = Problem(message: error.toString() ?? "Unknown error", line: Int(error.forProperty("line")?.toInt32() ?? 0))
+      }
+      install(host)
+      context.evaluateScript(Self.prelude)
+      wheel = context.objectForKeyedSubscript("__wheel")
+      context.globalObject.deleteProperty("__wheel")
+      context.evaluateScript(code, withSourceURL: URL(string: "app.js"))
+    }
+  }
+
+  func start(state: String?) throws -> Commit { try commit("start", [state ?? NSNull()], within: 3) }
+  func redraw() throws -> Commit { try commit("render", []) }
+  /// The library's line for this data, without opening the app.
+  func glance(state: String?) throws -> String { try text("glance", [state ?? NSNull()]) }
+  func call(_ id: String, _ arg: JSON? = nil) throws -> Commit { try commit("call", arg.map { [id, $0.text] } ?? [id]) }
+  func fire(_ timer: Int) throws -> Commit { try commit("fire", [timer]) }
+  func navigate(_ ids: [String]) throws -> Commit { try commit("navigate", [JSON.array(ids.map(JSON.string)).text]) }
+  func info() throws -> JSON { try decode(text("info", [])) }
+  func rehearse() throws -> [String] { try decode(text("rehearse", [], within: 6)) }
+  func frame(_ id: String, _ size: CGSize, _ time: Double) throws -> [Stroke] {
+    try decode(text("frame", [id, size.width, size.height, time], within: 0.5))
+  }
+
+  /// Answers a `get`, `tool` or `confirm`, then redraws. `ok` picks which of the pair to call.
+  func answer(_ id: Int, ok: Bool, _ value: String = "") throws -> Commit {
+    try run(within: 2) { [self] in
+      let pair = [callbacks.removeValue(forKey: id * 2), callbacks.removeValue(forKey: id * 2 + 1)]
+      _ = pair[ok ? 0 : 1]?.call(withArguments: [value])
+    }
+    return try redraw()
+  }
+
+  private func commit(_ method: String, _ args: [any Sendable], within limit: Double = 2) throws -> Commit {
+    try decode(text(method, args, within: limit))
+  }
+
+  private func text(_ method: String, _ args: [any Sendable], within limit: Double = 2) throws -> String {
+    try run(within: limit) { [self] in wheel.invokeMethod(method, withArguments: args)?.toString() ?? "" }
+  }
+
+  private func decode<T: Decodable>(_ text: String) throws -> T {
+    do { return try JSONDecoder().decode(T.self, from: Data(text.utf8)) }
+    catch { throw Problem(message: "The app returned something that can't be drawn.") }
+  }
+
+  private func run<T: Sendable>(within limit: Double, _ body: @escaping @Sendable () -> T) throws -> T {
+    let hung = Problem(message: "The app stopped responding. Look for a loop that never ends.")
+    if stuck.withLock({ $0 }) { throw hung }
+    // Outlives this call, because a stuck script may still try to write its result later.
+    let cell = Box(nil as Result<T, Problem>?)
+    let done = DispatchSemaphore(value: 0)
+    queue.async { [self] in
+      thrown = nil
+      let value = body()
+      cell.set(thrown.map(Result.failure) ?? .success(value))
+      done.signal()
+    }
+    guard done.wait(timeout: .now() + limit) == .success, let result = cell.get() else {
+      stuck.withLock { $0 = true }
+      throw hung
+    }
+    return try result.get()
+  }
+
+  private func keep(_ yes: JSValue?, _ no: JSValue? = nil) -> Int {
+    nextCallback += 1
+    callbacks[nextCallback * 2] = yes
+    callbacks[nextCallback * 2 + 1] = no
+    return nextCallback
+  }
+
+  private func install(_ host: Host) {
+    let fail: @convention(block) (String, Int) -> Void = { host.fail(Problem(message: $0, line: $1)) }
+    let haptic: @convention(block) (String) -> Void = { host.haptic($0) }
+    let copy: @convention(block) (String) -> Void = { host.copy($0) }
+    let share: @convention(block) (String) -> Void = { host.share($0) }
+    let back: @convention(block) () -> Void = { host.back() }
+    let ask: @convention(block) (String, String, String, Bool, JSValue) -> Void = { [unowned self] title, message, action, destructive, fn in
+      host.ask(title, message, action, destructive, fn.isObject ? keep(fn) : nil)
+    }
+    let get: @convention(block) (String, JSValue, JSValue) -> Void = { [unowned self] url, yes, no in host.get(url, keep(yes, no)) }
+    let tool: @convention(block) (String, String, String, JSValue, JSValue) -> Void = { [unowned self] connector, name, arguments, yes, no in
+      host.tool(connector, name, arguments, keep(yes, no))
+    }
+    let open: @convention(block) (String) -> Void = { host.open($0) }
+    let timer: @convention(block) (Int, Double, Bool) -> Void = { host.timer($0, $1, $2) }
+    let cancel: @convention(block) (Int) -> Void = { host.cancel($0) }
+    let object = JSValue(newObjectIn: context)!
+    let entries: [String: Any] = ["fail": fail, "haptic": haptic, "copy": copy, "share": share, "back": back, "ask": ask, "get": get, "tool": tool, "open": open, "timer": timer, "cancel": cancel]
+    for (name, block) in entries { object.setObject(block, forKeyedSubscript: name as NSString) }
+    context.setObject(object, forKeyedSubscript: "__host" as NSString)
+  }
+}
+
+private nonisolated final class Box<T: Sendable>: Sendable {
+  private let value: Mutex<T>
+  init(_ first: T) { value = Mutex(first) }
+  func set(_ new: T) { value.withLock { $0 = new } }
+  func get() -> T { value.withLock { $0 } }
+}
+
+/// One drawing step recorded by a `Canvas`.
+nonisolated struct Stroke: Decodable, Sendable {
+  var op: String
+  var at: [Double]
+  var fill: JSON?
+  var stroke: JSON?
+  var width: Double
+  var opacity: Double
+  var text: String?
+  var weight: String?
+  var closed: Bool?
+}

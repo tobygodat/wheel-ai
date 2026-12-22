@@ -1,0 +1,296 @@
+import SwiftUI
+
+/// A running mini app. Views read `tree`; taps go in through `send`; whatever the JavaScript
+/// changed comes back as the next tree.
+@Observable final class MiniApp {
+  private(set) var tree: Node?
+  private(set) var screens: [String: Node] = [:]
+  private(set) var problem: Problem?
+  private(set) var code: String
+  /// Open screens for each navigation stack: the root's, one per tab, one per sheet.
+  private(set) var paths: [String: [String]] = [:]
+  /// What the app is asking right now. Anything else it asks waits its turn.
+  private(set) var question: Question?
+  var sharing: String?
+  let tint: Color
+
+  struct Question: Identifiable {
+    let id = UUID()
+    var title: String, message: String, action: String, destructive = false, callback: Int? = nil
+    /// Set when the app wants something it needs permission for.
+    var wish: Wish?
+  }
+
+  struct Wish {
+    /// What to remember if the answer is yes, as in `AppRecord.allowed`.
+    var permission: String
+    var callback: Int
+    var granted: () -> Void
+  }
+
+  @ObservationIgnored private var engine: Engine?
+  @ObservationIgnored private var state: String?
+  @ObservationIgnored private var waiting: [Question] = []
+  @ObservationIgnored private var timers: [Int: Task<Void, Never>] = [:]
+  @ObservationIgnored private var allowed: Set<String>
+  /// Changes and links to other apps only work just after a tap, so nothing happens behind the person's back.
+  @ObservationIgnored private var lastTap = Date.distantPast
+  /// How many `get` and `tool` calls haven't been answered yet.
+  @ObservationIgnored private var loading = 0
+  @ObservationIgnored private let connectors: Connectors?
+  @ObservationIgnored private let save: (_ state: String?, _ glance: String?) -> Void
+  @ObservationIgnored private let allow: (String) -> Void
+  @ObservationIgnored private let failed: (Problem) -> Void
+
+  init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil,
+       save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in }, failed: @escaping (Problem) -> Void = { _ in }) {
+    self.code = code; self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
+    self.save = save; self.allow = allow; self.failed = failed
+    load()
+  }
+
+  /// Swaps in new code and keeps the data.
+  func replace(code: String) {
+    self.code = code
+    paths = [:]
+    withAnimation(.smooth) { load() }
+  }
+
+  func restart() { replace(code: code) }
+
+  /// Draws again after time away. It may be tomorrow by now.
+  func wake() { perform(animated: false) { try $0.redraw() } }
+
+  func close() {
+    timers.values.forEach { $0.cancel() }
+    timers = [:]
+  }
+
+  private func load() {
+    timers.values.forEach { $0.cancel() }
+    timers = [:]
+    waiting = []
+    question = nil
+    problem = nil
+    loading = 0
+    engine = nil
+    do {
+      let engine = try Engine(code: code, host: host())
+      self.engine = engine
+      apply(try engine.start(state: state))
+    } catch { stop(error) }
+  }
+
+  func send(_ node: Node, _ event: String, _ arg: JSON? = nil, animated: Bool = true) {
+    guard node.handles(event) else { return }
+    lastTap = .now
+    perform(animated: animated) { try $0.call(node.id + ":" + event, arg) }
+  }
+
+  /// Pull to refresh. The spinner stays until everything the app asked for has arrived.
+  func refresh(_ node: Node) async {
+    send(node, "refresh")
+    repeat { try? await Task.sleep(for: .milliseconds(100)) } while loading > 0 && problem == nil && !Task.isCancelled
+  }
+
+  func revoke(_ permission: String) { allowed.remove(permission) }
+
+  func frame(_ node: Node, size: CGSize, time: Double) -> [Stroke] {
+    guard problem == nil, let engine else { return [] }
+    do { return try engine.frame(node.id, size, time) } catch {
+      // This is called while SwiftUI is drawing, when changing state isn't allowed.
+      Task { stop(error) }
+      return []
+    }
+  }
+
+  func setPath(_ path: [String], in stack: String) {
+    paths[stack] = path
+    perform(animated: false) { [paths] in try $0.navigate(paths.values.flatMap { $0 }) }
+  }
+
+  func answer(_ asked: Question, yes: Bool) {
+    guard question?.id == asked.id else { return }
+    question = nil
+    lastTap = .now
+    if let wish = asked.wish {
+      if yes { allowed.insert(wish.permission); allow(wish.permission) }
+      // One answer covers everything the app wants with that permission.
+      let same = waiting.compactMap(\.wish).filter { $0.permission == wish.permission }
+      waiting.removeAll { $0.wish?.permission == wish.permission }
+      for one in [wish] + same { if yes { one.granted() } else { reply(one.callback, false, "You didn't allow this.") } }
+    } else if yes, let callback = asked.callback {
+      perform { try $0.answer(callback, ok: true) }
+    }
+    if question == nil, problem == nil, !waiting.isEmpty { question = waiting.removeFirst() }
+  }
+
+  private func ask(_ new: Question) {
+    if question == nil { question = new } else { waiting.append(new) }
+  }
+
+  private func perform(animated: Bool = true, _ work: (Engine) throws -> Commit) {
+    guard problem == nil, let engine else { return }
+    do {
+      let commit = try work(engine)
+      if animated { withAnimation(.snappy) { apply(commit) } } else { apply(commit) }
+    } catch { stop(error) }
+  }
+
+  private func apply(_ commit: Commit) {
+    if tree != commit.tree { tree = commit.tree }
+    if commit.screens.keys.contains(where: { screens[$0] == nil }) {
+      // Something is opening over a text field. iOS would bring that field's keyboard back once it closes.
+      UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+    if screens != commit.screens { screens = commit.screens }
+    // A screen can vanish under the person, for example when they delete the item it shows.
+    for (stack, path) in paths {
+      let alive = Array(path.prefix { commit.screens[$0] != nil })
+      if alive != path { paths[stack] = alive }
+    }
+    if let new = commit.state { state = new }
+    if commit.state != nil || commit.glance != nil { save(commit.state, commit.glance) }
+  }
+
+  private func stop(_ error: Error) {
+    let problem = error as? Problem ?? Problem(message: error.localizedDescription)
+    timers.values.forEach { $0.cancel() }
+    timers = [:]
+    self.problem = problem
+    failed(problem)
+  }
+
+  private func host() -> Host {
+    // These arrive on the engine's thread while the main thread waits for it, so each one hops over.
+    Host(
+      fail: { [weak self] p in Task { @MainActor in self?.stop(p) } },
+      haptic: { kind in Task { @MainActor in Haptic.play(kind) } },
+      copy: { text in Task { @MainActor in UIPasteboard.general.string = text } },
+      share: { [weak self] text in Task { @MainActor in self?.sharing = text } },
+      back: { [weak self] in Task { @MainActor in self?.goBack() } },
+      ask: { [weak self] title, message, action, destructive, callback in
+        Task { @MainActor in self?.ask(Question(title: title, message: message, action: action, destructive: destructive, callback: callback)) }
+      },
+      get: { [weak self] url, callback in Task { @MainActor in self?.loading += 1; self?.request(url, callback) } },
+      tool: { [weak self] connector, name, arguments, callback in Task { @MainActor in self?.loading += 1; self?.use(connector, name, arguments, callback) } },
+      open: { [weak self] address in Task { @MainActor in self?.leave(for: address) } },
+      timer: { [weak self] id, seconds, repeats in Task { @MainActor in self?.startTimer(id, seconds, repeats) } },
+      cancel: { [weak self] id in Task { @MainActor in self?.timers.removeValue(forKey: id)?.cancel() } }
+    )
+  }
+
+  private func goBack() {
+    guard let (stack, path) = paths.filter({ !$0.value.isEmpty }).max(by: { $0.key.count < $1.key.count }) else { return }
+    setPath(path.dropLast(), in: stack)
+  }
+
+  private func startTimer(_ id: Int, _ seconds: Double, _ repeats: Bool) {
+    timers[id] = Task { [weak self] in
+      repeat {
+        try? await Task.sleep(for: .seconds(seconds))
+        guard !Task.isCancelled else { return }
+        self?.perform { try $0.fire(id) }
+      } while repeats && self != nil
+    }
+  }
+
+  /// Answers a `get` or `tool` call, unless the app has been changed since. The new one didn't ask for it.
+  private func reply(_ callback: Int, _ ok: Bool, _ text: String, to asker: Engine? = nil) {
+    guard asker == nil || engine === asker else { return }
+    loading = max(0, loading - 1)
+    perform { try $0.answer(callback, ok: ok, text) }
+  }
+
+  private var tappedJustNow: Bool { lastTap > .now.addingTimeInterval(-20) }
+
+  private func leave(for address: String) {
+    guard tappedJustNow, let url = URL(string: address), let scheme = url.scheme?.lowercased(), !["file", "javascript", "data"].contains(scheme) else { return }
+    UIApplication.shared.open(url) { [weak self] opened in
+      if !opened { self?.ask(Question(title: "Couldn't open that", message: "The app it needs isn't on this phone.", action: "")) }
+    }
+  }
+
+  // MARK: Sites
+
+  private func request(_ text: String, _ callback: Int) {
+    guard let url = URL(string: text), url.scheme == "https", let site = url.host() else { return reply(callback, false, "Only https addresses work.") }
+    if allowed.contains(site) { return fetch(url, callback) }
+    // Anything it can read, it could also send. Say so while there's a choice.
+    let readable = (connectors?.all ?? []).filter { allowed.contains($0.id) }.map(\.name)
+    let warning = readable.isEmpty ? "" : " It can also read your \(readable.formatted()), so it could send that there."
+    ask(Question(title: "Connect to \(site)?", message: "This app wants to load data from \(site).\(warning)", action: "Allow", wish: Wish(permission: site, callback: callback) { [weak self] in self?.fetch(url, callback) }))
+  }
+
+  /// Keeps no cookies or cache, so sites can't follow someone from one mini app to another.
+  private static let web = URLSession(configuration: .ephemeral)
+
+  private func fetch(_ url: URL, _ callback: Int) {
+    let asker = engine
+    Task {
+      do {
+        let (data, response) = try await Self.web.data(from: url)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw Problem(message: "\(url.host() ?? "The site") answered with error \(status).") }
+        guard data.count < 2_000_000 else { throw Problem(message: "That download is too large.") }
+        reply(callback, true, String(decoding: data, as: UTF8.self), to: asker)
+      } catch { reply(callback, false, error.localizedDescription, to: asker) }
+    }
+  }
+
+  // MARK: Connectors
+
+  private func use(_ id: String, _ name: String, _ arguments: String, _ callback: Int) {
+    guard let connectors, let service = connectors.name(id) else { return reply(callback, false, "\(id) isn't connected.") }
+    guard let connector = connectors[id], !connector.signedOut else {
+      let again = connectors[id] != nil
+      return ask(Question(title: again ? "Sign in to \(service) again?" : "Connect \(service)?", message: "This app reads from \(service). You sign in on \(service)'s own page.", action: again ? "Sign In" : "Connect",
+                          wish: Wish(permission: id, callback: callback) { [weak self] in self?.connect(id, then: { self?.use(id, name, arguments, callback) }, or: callback) }))
+    }
+    guard let tool = connector.tools.first(where: { $0.name == name }) else { return reply(callback, false, "\(service) can't do \(name).") }
+    let permission = tool.reads ? id : "\(id)/\(name)"
+    if !tool.reads && !tappedJustNow { return reply(callback, false, "\(service) can only be changed right after a tap.") }
+    if allowed.contains(permission) { return run(tool, on: id, arguments, callback) }
+    let (title, message) = if tool.reads { ("Let this app read your \(service)?", "It can't change anything there unless you allow that too.") }
+      else if tool.unlabelled == true { ("Let this app use “\(tool.title)” in \(service)?", "\(service) doesn't say whether this can change anything. The app can use it again whenever you tap something that needs it.") }
+      else { ("Let this app change things in \(service)?", "It wants to use “\(tool.title)”. It can do that again whenever you tap something that needs it.") }
+    ask(Question(title: title, message: message,
+                 action: "Allow", wish: Wish(permission: permission, callback: callback) { [weak self] in self?.run(tool, on: id, arguments, callback) }))
+  }
+
+  private func run(_ tool: Tool, on id: String, _ arguments: String, _ callback: Int) {
+    let asker = engine
+    Task {
+      do {
+        let given = try JSONDecoder().decode(JSON.self, from: Data(arguments.utf8))
+        reply(callback, true, try await connectors?.call(id, tool, given) ?? "", to: asker)
+      } catch is MCP.Failure {
+        // Signed out since last time. Asks to sign in, then carries on.
+        if engine === asker { use(id, tool.name, arguments, callback) }
+      } catch { reply(callback, false, error.localizedDescription, to: asker) }
+    }
+  }
+
+  private func connect(_ id: String, then: @escaping () -> Void, or callback: Int) {
+    let asker = engine
+    Task {
+      do { try await connectors?.connect(id); if engine === asker { lastTap = .now; then() } }
+      catch is CancellationError { reply(callback, false, "You didn't finish signing in.", to: asker) }
+      catch { reply(callback, false, error.localizedDescription, to: asker) }
+    }
+  }
+}
+
+enum Haptic {
+  static func play(_ kind: String) {
+    switch kind {
+    case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
+    case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    case "error": UINotificationFeedbackGenerator().notificationOccurred(.error)
+    case "heavy": UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+    case "medium": UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    case "select": UISelectionFeedbackGenerator().selectionChanged()
+    default: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+  }
+}

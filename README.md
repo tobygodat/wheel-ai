@@ -2,4 +2,63 @@
 
 # wheel.ai
 
-Created in [T3 Code](https://t3.codes).
+An iPhone app that makes other apps. Connect an agent, say what you want, and it appears as a native app with its own data, versions and Home Screen icon.
+
+![A tasks app asking to read a service, listing what is due today, asking to change something, and a task ticked off](assets/tasks.png)
+
+Claude Opus 5.6 wrote this one from "Show my tasks due today and let me tick them off". The task service behind it is a test one.
+
+## How it works
+
+The agent writes one JavaScript file. It describes an app's state and which controls to show, using 31 primitives: lists, sheets, fields, charts, a canvas and so on. Each app runs in its own JavaScriptCore engine with no web view. [`Wheel/Primitives`](Wheel/Primitives) turns what it returns into real SwiftUI controls.
+
+| Folder | What it does |
+| --- | --- |
+| `Wheel/Agent` | Connects to Claude, ChatGPT or any OpenAI-compatible server, and turns a request into code |
+| `Wheel/Resources` | `prompt.md` is everything the agent is told. `prelude.js` is the runtime its code runs on |
+| `Wheel/Runtime` | Runs an app, stops endless loops, and tries every control on new code before you see it |
+| `Wheel/Primitives` | Draws the primitives |
+| `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
+| `Wheel/Library` | Stores each app's code versions separately from its data |
+| `Wheel/HomeScreen` | Lets Shortcuts open an app directly, which is how icons work |
+
+To add a primitive, name it in `prelude.js`, draw it in `NodeView.swift` and describe it in `prompt.md`.
+
+## Connectors
+
+Apps can use the services you connect: Linear, Notion, Todoist, Airtable and nine others, or any remote [MCP](https://modelcontextprotocol.io) server by address. You sign in on the service's own page. The sign-in stays in the phone's Keychain, and there is no wheel.ai server.
+
+- **Reading.** An app asks once per service, then loads when you open it or pull down.
+- **Changing.** Each tool that can change something asks once more, and only runs right after you tap.
+- **Your agent.** It can look at a few real items while it writes an app, if you allow it for that service. Those items go to the agent's company.
+
+You can take any of these back from the app's menu under Permissions, or under Connectors.
+
+To add a service to the list, give it a line in `Connector.known`. It has to let apps register themselves with a `http://127.0.0.1` return address.
+
+## Build
+
+```sh
+brew install xcodegen
+xcodegen
+open Wheel.xcodeproj
+```
+
+Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include five apps written by Claude Opus 5.6 from one-line requests, and a pretend service for the connectors.
+
+To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator builds without a team, and iOS 26 hides shortcuts from apps like that.
+
+## Limits
+
+- Claude needs an API key. Anthropic doesn't let other apps sign in with a Claude subscription. Max, Ultra and Team plans include monthly API credits that work with a key from the linked Console organization.
+- "Continue with ChatGPT" uses the person's ChatGPT plan. OpenAI only allows that in open-source apps, and it hasn't been tried against the live service.
+- iOS has no way for an app to add icons itself. The person adds each one from Shortcuts, in three steps shown in the app.
+- GitHub, Slack, Google, Figma and Asana only accept apps they have approved, so they aren't in the list. Zapier reaches many of them.
+- Some services don't label which tools only read. Their tools are treated as changes, so they need a tap each time.
+- Apps don't run in the background, so nothing updates until you open one.
+- Apps can't use photos, the camera, location or notifications yet. They can read from the web once the person allows a site.
+- Making an app stops about 30 seconds after wheel.ai leaves the screen.
+
+## License
+
+[MIT](LICENSE)
