@@ -122,6 +122,46 @@ struct RuntimeTests {
     #expect(checked.problems.contains { $0.contains(clue) }, "\(checked.problems)")
   }
 
+  /// Each hides a button that breaks somewhere the check has to work to reach.
+  @Test(arguments: [
+    ("past other buttons", #"[Button("One", () => {}), Button("Two", () => {}), Button("Three", () => {}), Link("More", () => Screen("More", Button("Break", broken)))]"#),
+    ("in a sheet", #"[Button("Add", () => { ui.open = true }), Sheet({ open: ui.open, close: () => { ui.open = false } }, () => Screen("New", Button("Break", broken)))]"#),
+    ("on something just made", #"[Button("Add", () => { s.items.push({ id: uid() }) }), Section(s.items.map((x) => Row("Item", { id: x.id }, Button("Break", broken))))]"#),
+    ("after a form is saved", #"[TextField("Name", { bind: [ui, "name"] }), Button("Save", { disabled: !ui.name }, () => { s.items.push({ id: uid(), name: ui.name }); ui.name = "" }), Section(s.items.map((x) => Link(x.name, { id: x.id }, () => Screen(x.name, Button("Break", broken)))))]"#),
+    ("where another button was", #"[s.items.length ? Button("Break", broken) : Button("Add", () => { s.items.push(1) })]"#),
+  ]) func theCheckReaches(place: String, children: String) async {
+    let checked = await Checker.check(code: """
+    const broken = () => { missing.thing() };
+    app({ name: "A", icon: { symbol: "plus" }, state: { items: [] }, ui: { open: false, name: "" }, view: (s, ui) => Screen("A", \(children)) })
+    """, state: nil)
+    #expect(checked.problems.contains { $0.contains("Break") }, "\(place): \(checked.problems)")
+  }
+
+  @Test(arguments: [("haptic(before", "Log set"), ("haptic(\"success\")", "Dumbbell press")]) func theCheckWorksTheWholeLiftsApp(line: String, control: String) async throws {
+    let code = try fixture("lifts")
+    try #require(code.contains(line))
+    let checked = await Checker.check(code: code.replacing(line, with: "missing.thing(); \(line)"), state: nil)
+    #expect(checked.problems.contains { $0.contains(control) }, "\(checked.problems)")
+  }
+
+  @Test func theCheckLeavesDisabledButtonsAlone() async {
+    let checked = await Checker.check(code: #"app({ name: "A", icon: { symbol: "plus" }, state: { pick: null }, view: (s) => Screen("A", Button("Go", { disabled: !s.pick }, () => { s.pick.count += 1 })) })"#, state: nil)
+    #expect(checked.problems == [])
+  }
+
+  /// Every tap makes a longer list with new screens in it, so there is always more to try. Slow drawing must
+  /// not make the check run on until the app looks stuck.
+  @Test(.timeLimit(.minutes(1)), arguments: [0, 30]) func theCheckStopsOnAnAppWithNoEnd(milliseconds: Int) async {
+    let started = ContinuousClock.now
+    let checked = await Checker.check(code: """
+    const page = (s, n) => Screen(`Page ${n}`, [Button(`Add ${s.items.length}`, () => { for (let i = 0; i < 50; i++) s.items.push(uid()) }),
+      Section(s.items.map((id) => Link(id, { id }, () => page(s, n + 1))))]);
+    app({ name: "A", icon: { symbol: "plus" }, state: { items: [] }, view(s) { const start = Date.now(); while (Date.now() - start < \(milliseconds)) {} return page(s, 0) } })
+    """, state: nil)
+    #expect(checked.problems == [])
+    #expect(ContinuousClock.now - started < .seconds(4))
+  }
+
   @Test func appsCannotReachTheHostDirectly() async {
     let checked = await Checker.check(code: #"app({ name: "A", icon: { symbol: "plus" }, view: () => Screen("A", Text([typeof __host, typeof __wheel, typeof fetch, typeof XMLHttpRequest].join())) })"#, state: nil)
     #expect(checked.problems == [])
