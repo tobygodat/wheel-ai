@@ -44,7 +44,7 @@ xcodegen
 open Wheel.xcodeproj
 ```
 
-Needs Xcode 27 and iOS 26 or later. Run the tests with Command-U. They include five apps written by Claude Opus 5.6 from one-line requests, and a pretend service for the connectors.
+Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include five apps written by Claude Opus 5.6 from one-line requests, and a pretend service for the connectors.
 
 To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator builds without a team, and iOS 26 hides shortcuts from apps like that.
 
