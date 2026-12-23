@@ -4,7 +4,7 @@ import SwiftUI
 enum Shared {
   static let connectors = Connectors()
   static let reminders = Reminders()
-  static let library = Library(connectors: connectors, reminders: reminders)
+  static let library = Library(connectors: connectors, reminders: reminders, agent: { connection.agent })
   static let connection = Connection()
   static let router = Router()
 }
@@ -53,11 +53,24 @@ enum Shared {
       else { show(.invite(invite)) }
       return
     }
+    // Anything but one of wheel.ai's own files was made somewhere else.
+    guard url.pathExtension.lowercased() == "wheel" else { return bring(url) }
     let isTheirs = url.startAccessingSecurityScopedResource()
     defer { if isTheirs { url.stopAccessingSecurityScopedResource() } }
     let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
     do { show(.parcel(try Parcel(size > Parcel.limit ? Data(count: size) : Data(contentsOf: url)))) } catch { show(.problem((error as? Problem)?.message ?? "That file can't be opened.")) }
     if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
+  }
+
+  /// Something being brought in. The library shows it.
+  var delivery: Delivery?
+
+  private func bring(_ file: URL) {
+    let isBusy = opened != nil || direct != nil || delivery != nil
+    delivery = nil
+    showLibrary()
+    // Whatever was in front has to be gone before a sheet can come up.
+    Task { if isBusy { try? await Task.sleep(for: .seconds(0.7)) }; delivery = .init(kind: .files([file])) }
   }
 
   private func show(_ new: Arrival) {

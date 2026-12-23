@@ -120,7 +120,7 @@ struct AppScreen: View {
         if let job = library.jobs[id], !job.isExtra { app.tell("It's already being changed", "If this still happens afterwards, ask for it to be fixed.") }
         else { change("Fix that error.", problem: problem) }
       }
-      .onChange(of: app.sharing, initial: true) { if let text = app.sharing { app.sharing = nil; Task { await Overlay.share(text) } } }
+      .onChange(of: app.sharing, initial: true) { if let text = app.sharing { app.sharing = nil; Task { await Overlay.share([text]) } } }
   }
 
   private func broken(_ app: MiniApp, _ problem: Problem, _ job: Library.Job?) -> some View {
@@ -143,7 +143,8 @@ struct AppScreen: View {
     let isMine = !record.isGuest
     if isMine { items += [job?.isExtra != false ? EdgeMenu.Item(title: "Change this app", symbol: "square.and.pencil", atOnce: true, action: wonder)
               : .init(title: "Stop changing it", symbol: "stop") { library.cancel(id) }] }
-    if app?.problem == nil { items.append(.init(title: "Arrange", symbol: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }) }
+    // A page made for the web has no parts of wheel.ai's to move.
+    if app?.problem == nil, app?.isWeb == false { items.append(.init(title: "Arrange", symbol: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }) }
     items.append(.init(title: "App icon", symbol: "app.badge.checkmark") { sheet = .icon })
     if isMine { items.append(.init(title: "Versions", symbol: "clock.arrow.circlepath") { sheet = .versions }) }
     if !record.allowed.isEmpty || record.reminding != nil { items.append(.init(title: "Permissions", symbol: "hand.raised") { sheet = .permissions }) }
@@ -222,5 +223,31 @@ enum Overlay {
     }
   }
 
-  static func share(_ text: String) async { await front()?.present(UIActivityViewController(activityItems: [text], applicationActivities: nil), animated: true) }
+  /// True if they sent or saved it somewhere.
+  @discardableResult static func share(_ items: [Any]) async -> Bool {
+    guard let front = await front() else { return false }
+    return await withCheckedContinuation { answer in
+      let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+      var waiting: CheckedContinuation<Bool, Never>? = answer
+      sheet.completionWithItemsHandler = { activity, done, _, _ in
+        // Backing out of one choice leaves the sheet up for another.
+        guard done || activity == nil else { return }
+        waiting?.resume(returning: done)
+        waiting = nil
+      }
+      front.present(sheet, animated: true)
+    }
+  }
+
+  /// What a web page says with `alert`, `confirm` or `prompt`. Nil for Cancel.
+  static func dialog(_ message: String, kind: PageDialog, start: String?) async -> String? {
+    guard let front = await front() else { return nil }
+    return await withCheckedContinuation { answer in
+      let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+      if kind == .prompt { alert.addTextField { $0.text = start } }
+      if kind != .alert { alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer.resume(returning: nil) }) }
+      alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in answer.resume(returning: alert?.textFields?.first?.text ?? "") })
+      front.present(alert, animated: true)
+    }
+  }
 }

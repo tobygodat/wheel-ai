@@ -18,7 +18,7 @@ struct LibraryView: View {
     let making = library.jobs.values.filter(\.isNew).sorted { $0.id < $1.id }
     NavigationStack {
       ScrollView {
-        if library.apps.isEmpty && making.isEmpty { Empty(pick: { request = $0 }) } else {
+        if library.apps.isEmpty && making.isEmpty { Empty(pick: { request = $0 }, bring: { router.delivery = .init() }) } else {
           LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
             // One list, because a finished app takes the place of the job that made it, under the same id.
             ForEach(making.map(Tile.job) + library.apps.map(Tile.app)) { tile in
@@ -46,6 +46,7 @@ struct LibraryView: View {
       .navigationTitle("wheel.ai")
       .toolbarTitleDisplayMode(.inlineLarge)
       .toolbar {
+        Button("Bring in an app", systemImage: "square.and.arrow.down") { router.delivery = .init() }
         Button(connection.saved == nil ? "Connect agent" : "Agent", systemImage: "person.crop.circle") { connecting = true }
           .labelStyle(AgentLabel(connected: connection.saved != nil))
       }
@@ -58,6 +59,7 @@ struct LibraryView: View {
     }
     .task(id: phase == .active && router.opened == nil) { if phase == .active, router.opened == nil { await library.refresh() } }
     .sheet(isPresented: $connecting) { ConnectView() }
+    .sheet(item: $router.delivery) { BringSheet(delivery: $0) }
     .sheet(item: $editingIcon) { IconSheet(id: $0.id) }
     .sheet(item: $placing) { HomeScreenSheet(app: $0) }
     .modifier(Arrivals())
@@ -72,6 +74,9 @@ struct LibraryView: View {
   }
 
   private func make() {
+    // Somebody who pastes a whole app here wants that app.
+    if Crate(pasted: request) != nil { router.delivery = .init(kind: .code(request)); request = ""; return }
+    if Crate.isLink(request) { router.delivery = .init(kind: .link); request = ""; return }
     guard let agent = connection.agent else { connecting = true; return }
     let id = library.make(request, with: agent)
     request = ""
@@ -133,6 +138,7 @@ private struct Card: ViewModifier {
 
 private struct Empty: View {
   let pick: (String) -> Void
+  let bring: () -> Void
   private let ideas = ["A watering schedule for my plants", "Split a dinner bill by who had what", "Log my lifts and chart my best sets", "A brick breaker I can play with my thumb"]
 
   var body: some View {
@@ -149,6 +155,7 @@ private struct Empty: View {
       .padding(.horizontal, 16)
       .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
       .padding(.horizontal, 16).padding(.top, 32)
+      Button("Bring in one you already have", action: bring).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).padding(.vertical, 20)
     }
   }
 }

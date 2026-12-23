@@ -20,7 +20,8 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var current = 0
   var versions: [Version] = []
   /// What the person has let it use: "api.example.com" to load from a site, "linear" to read from a connector,
-  /// "linear/create_issue" to make that kind of change, "app:b93440ba" to read what another app has saved.
+  /// "linear/create_issue" to make that kind of change, "app:b93440ba" to read what another app has saved. The ones with
+  /// a space in them are for pages that were brought in: "your agent" to ask it things, "open example.com" for links.
   var allowed: Set<String> = []
   /// The services and apps it has ever been let into. What it saved from them stays after the permission goes.
   var used: Set<String>?
@@ -29,11 +30,18 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   /// Stands for a service that another phone got some of its data from, and that the agent there isn't allowed to look at.
   static let elsewhere = "elsewhere"
 
-  /// The service or app a permission is for. A site's name always has a dot in it, and the others never do.
+  /// The service or app a permission is for. A site's name always has a dot in it, and the others never do. None has a space.
   static func source(_ permission: String) -> String? {
     let id = String(permission.prefix { $0 != "/" })
-    return id.contains(".") ? nil : id
+    return id.contains(".") || id.contains(" ") ? nil : id
   }
+  static let agent = "your agent"
+  /// What it's called to open links to a site, or to another kind of app.
+  static func opening(_ place: String) -> String { "open " + place }
+  /// The place a permission lets it open.
+  static func opened(_ permission: String) -> String? { permission.hasPrefix("open ") ? String(permission.dropFirst(5)) : nil }
+  /// The site a permission lets it send something to.
+  static func site(_ permission: String) -> String? { let place = opened(permission) ?? permission; return place.contains(".") && !place.contains { "/:".contains($0) } ? place : nil }
   /// What it's called to read this app.
   static func reading(_ id: String) -> String { "app:" + id }
   /// The app a permission lets it read, if that's what it's for.
@@ -43,6 +51,8 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var reminders: [Reminder]?
   var reminding: Bool?
 
+  /// What was already wrong with an app when it was brought in, so the agent isn't sent after it by every small change.
+  var flaws: [String]?
   /// Set while it's used together with other phones.
   var seat: Seat?
   /// True for an app that another phone shares. Only that phone changes its code.
@@ -59,7 +69,7 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var icon: IconChoice { chosenIcon ?? (pot == nil ? .original : .pot) }
 
   // Everything added since build 1 is optional, because the apps already on a phone don't have it.
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, seat, allowed = "allowedSites" }
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, flaws, seat, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {

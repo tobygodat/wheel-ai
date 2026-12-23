@@ -17,15 +17,16 @@ The agent has two materials, and most apps mix them:
 
 Each app also has a theme, so its native lists and sheets match its pages in light and dark.
 
-A page can't reach the network, keep anything, or open a link without a tap. Its only way out is a message to the app's own script, which has to ask the person before it loads anything. The one exception is code libraries such as three.js. wheel.ai fetches those from cdnjs itself, only from addresses written out in the page, and keeps them on the phone.
+A page can't reach the network, keep anything, or open a link without a tap. Its only way out is a message to the app's own script, which has to ask the person before it loads anything. The one exception is code libraries such as three.js. wheel.ai fetches those itself, only from addresses written out in the page, and keeps them on the phone. Pages the agent writes can name cdnjs. [Ones you bring in](#bringing-in-an-app) can also name other sites that hand out published code and fonts.
 
 | Folder | What it does |
 | --- | --- |
 | `Wheel/Agent` | Connects to Claude, ChatGPT or any OpenAI-compatible server, and turns a request into code |
-| `Wheel/Resources` | `prompt.md` is everything the agent is told. `prelude.js` is the runtime its code runs on, and `page.js` the one for pages |
+| `Wheel/Resources` | `prompt.md` is everything the agent is told. `prelude.js` is the runtime its code runs on, `page.js` the one for pages, and `web.js` what pages made elsewhere get on top |
 | `Wheel/Runtime` | Runs an app, stops endless loops, and tries the controls on new code before you see it |
 | `Wheel/Primitives` | Draws the primitives, and applies the theme |
 | `Wheel/Pages` | Shows pages, keeps them off the network, and measures and tries each one before you see it |
+| `Wheel/Imports` | Brings in web apps made elsewhere: unpacks them, builds React code, and stands in for what a browser or Claude would give them |
 | `Wheel/Look` | Takes pictures of a new app for the agent to judge, and lets you circle what you want changed |
 | `Wheel/Arrange` | Lets you rearrange an app by hand, and lays that over whatever code the agent writes |
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
@@ -69,6 +70,25 @@ Choose **Change this app** from the menu. The screen you were on shrinks into a 
 
 The agent sends only the lines that change, so you don't wait for the whole app to be written again. The change goes in as soon as it works, on the screen you're on, and your data stays. Then the agent looks at how it came out, the same way as for a new app.
 
+## Bringing in an app
+
+If you've already made something as a web app, such as an artifact in Claude, you can use it here. Tap the arrow at the top of the library and choose a zip or an HTML file, or paste its code. Opening either kind of file with wheel.ai works too.
+
+![The page for bringing in an app, a savings planner written in React running full screen, and a potluck list with notes on what is different here](assets/bringing.png)
+
+To get one out of Claude, send this in the chat that made it, save the zip to Files, and choose it here:
+
+> Give me this artifact as a zip file with everything it needs to run: every file exactly as it is, and the main page as index.html at the top.
+
+A link isn't enough, because Claude doesn't give other apps the page behind it.
+
+- **What runs.** Plain HTML with its own scripts, styles and pictures. React, in one file or a small Vite project, with Tailwind, Recharts, Lucide and the common shadcn parts. The code is built on the phone.
+- **What it can count on.** `localStorage` and Claude's own storage and database are kept with the app's data. Downloads and sharing open the iOS sheet. Loading from a site, opening a link and asking Claude something each ask you first, once per site. The questions go to the agent you've connected, and count toward your plan or key.
+- **What's different.** wheel.ai tries the app first and tells you what won't work, such as services it used through Claude. **Have Your Agent Fix It** sends the agent the code and that list. What you saved in it before doesn't come along.
+- **Afterwards.** It's an app like the others, with versions, an icon and changes by your agent. When you have a newer copy, choose **Replace with Newer Files** under Versions. Your data stays, and it has to ask for its permissions again.
+
+It's somebody else's code, so it's held to the same rules as any page here. It can't reach the network by itself, or see your other apps and services. If it has data from a service your agent isn't allowed to look at, it can't ask the agent anything.
+
 ## When something breaks
 
 wheel.ai tries every button before you see an app, but some things only go wrong later. If a tap fails, the app goes back to how it was before the tap and stays open. You can have your agent fix it from there, or carry on. If a tap sets off something that never ends, the app starts over with what you had saved, and stops if it happens again straight away.
@@ -105,7 +125,7 @@ While it makes the new app, the agent doesn't see what's in the others. It gets 
 
 ## Sharing
 
-**Send a copy**, under Share in an app's menu, sends the app as a `.wheel` file through Messages, AirDrop or anything else. It has the code, the icon and what you arranged by hand. What you saved in it stays with you. Whoever opens it gets an app of their own, which starts empty and with no permissions, and which their agent can change.
+**Send a copy**, under Share in an app's menu, sends the app as a `.wheel` file through Messages, AirDrop or anything else. It has the code, the icon and what you arranged by hand. What you saved in it stays with you. Whoever opens it gets an app of their own, which starts empty and with no permissions, and which their agent can change. For an app you brought in, that's everything written in its pages too.
 
 ![The Share page of a trivia scoreboard, and the same app arriving on another phone with a button to add it](assets/sending.png)
 
@@ -127,7 +147,7 @@ xcodegen
 open Wheel.xcodeproj
 ```
 
-Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include eight apps written by Claude Opus 5.6 from one-line requests, a pretend service for the connectors, and a page that tries 37 ways to reach the network. One needs the simulator's own keyboard, so turn off **I/O > Keyboard > Connect Hardware Keyboard**.
+Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include eight apps written by Claude Opus 5.6 from one-line requests, a pretend service for the connectors, and a page that tries 37 ways to reach the network, once as the agent's and once as one that was brought in. One needs the simulator's own keyboard, so turn off **I/O > Keyboard > Connect Hardware Keyboard**.
 
 To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator builds without a team, and iOS 26 hides shortcuts from apps like that.
 
@@ -142,6 +162,8 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - Apps can't use photos, the camera or location yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen. It starts again when you come back, even if wheel.ai quit in between. If wheel.ai quits three times while making the same app, it stops and asks you.
 - Using an app together only works between phones that are near each other or on the same Wi-Fi.
+- An app you brought in can't be used together. Its page keeps its own copy of what's saved, so two phones would undo each other's changes.
+- An app you brought in can take a photo through a file button, but can't use the camera or microphone live, or send pictures to the agent. Next.js and other projects that need a server don't work.
 - Games have no parts to arrange, so they get Icons and Pottery. A page counts as one part.
 - A page that uses a code library needs a connection the first time, while the app is being made.
 

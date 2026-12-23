@@ -65,6 +65,16 @@
         out.props[name] = v;
       }
     }
+    // What a page that was brought in keeps goes with the rest of the app's data, under the name it's given.
+    if (n.kind === "Page" && n.props.storage) on("#keep", (areas) => {
+      const all = (state[n.props.storage] ??= {});
+      // Only these, because the names come from the page. One called __proto__ would change every object the app has.
+      for (const area of ["local", "storage", "shared", "db"]) for (const key in areas?.[area]) {
+        const v = areas[area][key];
+        if (key === "__proto__") continue;
+        if (v === null) delete all[area]?.[key]; else (all[area] ??= {})[key] = v;
+      }
+    });
     const seen = new Set();
     // Counted without the ones that have ids, so a field keeps its place when a list above it grows.
     let loose = 0;
@@ -340,6 +350,7 @@
       if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("sample() must return data in the shape of state");
       return JSON.stringify({ ...def.state, ...data });
     },
+    saved: (name) => JSON.stringify(state[name] ?? {}),
     info: () => JSON.stringify({ name: String(def?.name ?? ""), symbol: String(def?.icon?.symbol ?? ""), color: String(def?.icon?.color ?? ""), theme: def?.theme ?? {} }),
     call(id, arg) {
       const fn = handlers[id];

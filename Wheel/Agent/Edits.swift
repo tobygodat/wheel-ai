@@ -24,15 +24,15 @@ nonisolated struct Edits {
     drop()
   }
 
-  /// Makes the changes in the script or whichever page has those lines. Returns the edits that fit nowhere or in more than one place, and the broken ones.
-  func apply(to source: inout Source) -> [Edit] {
+  /// Makes the changes in the script or whichever page or file has those lines, or only in `file`. Returns the edits that fit nowhere or in more than one place, and the broken ones.
+  func apply(to source: inout Source, only file: String? = nil) -> [Edit] {
     var missed = broken
     for edit in all {
-      let texts = [(nil as String?, source.script)] + source.pages.map { ($0.key, $0.value) }
+      let texts = ([(nil as String?, source.script)] + source.pages.map { ($0.key, $0.value) } + source.files.map { ($0.key, $0.value) }).filter { file == nil || $0.0 == file }
       let found = texts.flatMap { name, text in Self.places(of: edit.old, in: text).map { (name, text, $0) } }
       guard found.count == 1, let (name, text, place) = found.first else { missed.append(edit); continue }
       let result = text.replacingCharacters(in: place, with: edit.new)
-      if let name { source.pages[name] = result } else { source.script = result }
+      if let name { source[name] = result } else { source.script = result }
     }
     return missed
   }

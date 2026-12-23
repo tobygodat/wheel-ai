@@ -43,8 +43,10 @@ import SwiftUI
   struct Wish {
     /// What to remember if the answer is yes, as in `AppRecord.allowed`.
     var permission: String
-    var callback: Int
     var granted: () -> Void
+    var refused: () -> Void
+    /// True if a page that was brought in is waiting for this one.
+    var isPage = false
   }
 
   @ObservationIgnored private var engine: Engine?
@@ -53,6 +55,7 @@ import SwiftUI
   /// Goes up with each new set of pages. Their code can change when nothing else on the screen does.
   private var edition = 0
   @ObservationIgnored private var source: Source
+  var isWeb: Bool { source.isWeb }
   /// The screens as the code drew them.
   @ObservationIgnored private var drawn: Commit?
   @ObservationIgnored private(set) var state: String?
@@ -70,6 +73,11 @@ import SwiftUI
   @ObservationIgnored private var waiting: [Question] = []
   @ObservationIgnored private var timers: [Int: Task<Void, Never>] = [:]
   @ObservationIgnored private var allowed: Set<String>
+  /// The services and other apps it has ever read from. What it saved from them is still there.
+  @ObservationIgnored private var used: Set<String>
+  @ObservationIgnored let web = Outside()
+  /// What the person said no to since it was opened, so a page that keeps trying doesn't keep asking.
+  @ObservationIgnored private var denied: Set<String> = []
   /// Changes and links to other apps only work just after a tap, so nothing happens behind the person's back.
   @ObservationIgnored private var lastTap = Date.distantPast
   /// How many `get`, `tool` and `other` calls haven't been answered yet.
@@ -87,13 +95,17 @@ import SwiftUI
   @ObservationIgnored private let reminding: (Bool) -> Void
   /// Another app on this phone, by its id.
   @ObservationIgnored private let neighbor: (String) -> Neighbor?
+  /// The person's agent, for a page that asks it things. Throws if this app mustn't ask.
+  @ObservationIgnored let agent: () throws -> (any Agent)?
+  /// What went wrong in a page that was brought in. It carries on, so this waits for the next change.
+  @ObservationIgnored private(set) var faults: [String] = []
 
-  init(code: String, state: String?, tint: Color, me: String = "me", allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false, posing: Engine? = nil,
+  init(code: String, state: String?, tint: Color, me: String = "me", allowed: Set<String> = [], used: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false, posing: Engine? = nil,
        save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in },
        keep: @escaping (Arrangement) -> Void = { _ in }, remind: @escaping ([Reminder]) -> Bool = { _ in false }, reminding: @escaping (Bool) -> Void = { _ in },
-       neighbor: @escaping (String) -> Neighbor? = { _ in nil }) {
-    self.code = code; source = Source(code); self.state = state; self.tint = tint; self.me = me; self.allowed = allowed; self.connectors = connectors
-    self.save = save; self.allow = allow; self.keep = keep; self.remind = remind; self.reminding = reminding; self.neighbor = neighbor
+       neighbor: @escaping (String) -> Neighbor? = { _ in nil }, agent: @escaping () throws -> (any Agent)? = { nil }) {
+    self.code = code; source = Source(code); self.state = state; self.tint = tint; self.me = me; self.allowed = allowed; self.used = used; self.connectors = connectors
+    self.save = save; self.allow = allow; self.keep = keep; self.remind = remind; self.reminding = reminding; self.neighbor = neighbor; self.agent = agent
     self.arrangement = arrangement; self.isSketch = isSketch; isPosing = posing != nil; arranging = isSketch
     if let posing { engine = posing; theme = Theme(try? posing.info()["theme"]) } else { load() }
   }
@@ -201,6 +213,13 @@ import SwiftUI
   func wake() { perform(animated: false) { try $0.redraw() } }
 
   func close() {
+    pages.values.forEach { $0.close() }
+    // Whatever a page was asking has to hear something.
+    let unanswered = ([question] + waiting).compactMap { $0?.wish }.filter(\.isPage)
+    if question?.wish?.isPage == true { question = nil }
+    waiting.removeAll { $0.wish?.isPage == true }
+    unanswered.forEach { $0.refused() }
+    denied = []
     timers.values.forEach { $0.cancel() }
     timers = [:]
     pages = [:]
@@ -209,13 +228,16 @@ import SwiftUI
 
   private func load() {
     close()
+    let unanswered = ([question] + waiting).compactMap { $0?.wish }
     waiting = []
     question = nil
+    faults = []
     problem = nil
     told = []
     loading = 0
     engine = nil
     isLost = true
+    unanswered.forEach { $0.refused() }
     do {
       let engine = try Engine(code: code, host: host())
       self.engine = engine
@@ -240,19 +262,29 @@ import SwiftUI
     _ = edition
     if let page = pages[id], page.name == name { return page }
     guard let html = source.pages[name] else { return nil }
-    let page = PageHost(name: name, html: html, data: node["data"] ?? .null, theme: theme.css(tint: tint))
+    let isWeb = isWeb && node.flag("web"), saved = node.string("storage").flatMap { try? engine?.saved($0) }
+    let page = PageHost(name: name, site: isWeb ? Site(home: name, source: source, isWeb: true) : Site(html: html), data: node["data"] ?? .null, theme: theme.css(tint: tint), saved: saved ?? .null)
     page.send = { [weak self] name, value, tapped in
       if tapped { self?.lastTap = .now }
-      self?.perform { try $0.call(id + ":" + name, value) }
+      self?.perform(animated: !isWeb) { try $0.call(id + ":" + name, value) }
     }
-    page.leave = { [weak self] in self?.lastTap = .now; self?.leave(for: $0) }
-    // One that was already showing still is.
-    page.failed = { [weak self, weak page] in if page?.ready == true { self?.trouble($0) } else { self?.stop($0) } }
+    page.leave = { [weak self] in self?.lastTap = .now; if isWeb { self?.follow($0) } else { self?.leave(for: $0) } }
+    if isWeb {
+      // Somebody else's page may well throw errors and still work, as it does in a browser.
+      page.failed = { [weak self] in self?.note($0.localizedDescription) }
+      page.blocked = { [weak self] in self?.note("It tried to load \($0), which it isn't allowed to.") }
+      if !isPosing { page.helper = Helper(self) }
+    } else {
+      // One that was already showing still is.
+      page.failed = { [weak self, weak page] in if page?.ready == true { self?.trouble($0) } else { self?.stop($0) } }
+    }
     // Nobody is holding the phone for an app that's having its picture taken.
     if !isPosing { page.feel = Haptic.play }
     pages[id] = page
     return page
   }
+
+  func note(_ fault: String) { if !faults.contains(fault), faults.count < 8 { faults.append(fault) } }
 
   func color(_ value: JSON?) -> Color? { Palette.color(value, tint: tint, theme: theme) }
   var ink: Color { theme.color("text") ?? .primary }
@@ -265,7 +297,9 @@ import SwiftUI
     repeat { try? await Task.sleep(for: .milliseconds(100)) } while loading > 0 && problem == nil && !Task.isCancelled
   }
 
-  func revoke(_ permission: String) { allowed.remove(permission) }
+  func revoke(_ permission: String) {
+    if allowed.remove(permission) != nil, let source = AppRecord.source(permission) { used.insert(source) }
+  }
 
   func frame(_ node: Node, size: CGSize, time: Double) -> [Stroke] {
     guard problem == nil, let engine else { return [] }
@@ -295,15 +329,40 @@ import SwiftUI
     question = nil
     lastTap = .now
     if let decide = asked.decide { decide(yes) } else if let wish = asked.wish {
-      if yes { allowed.insert(wish.permission); allow(wish.permission) }
+      if yes { allowed.insert(wish.permission); allow(wish.permission) } else { denied.insert(wish.permission) }
       // One answer covers everything the app wants with that permission.
       let same = waiting.compactMap(\.wish).filter { $0.permission == wish.permission }
       waiting.removeAll { $0.wish?.permission == wish.permission }
-      for one in [wish] + same { if yes { one.granted() } else { reply(one.callback, false, "You didn't allow this.") } }
+      for one in [wish] + same { if yes { one.granted() } else { one.refused() } }
     } else if yes, let callback = asked.callback {
       perform { try $0.answer(callback, ok: true) }
     }
     if question == nil, problem == nil, !waiting.isEmpty { question = waiting.removeFirst() }
+  }
+
+  /// Asks the person for a page that was brought in, unless they've already said. It can ask as often as it likes, so a no
+  /// counts until the app is next opened.
+  func permit(_ permission: String, _ title: String, _ message: String, action: String = "Allow") async -> Bool {
+    if allowed.contains(permission) { return true }
+    guard !isPosing, !Task.isCancelled, !denied.contains(permission) else { return false }
+    return await withCheckedContinuation { answer in
+      ask(Question(title: title, message: message, action: action, wish: Wish(permission: permission, granted: { answer.resume(returning: true) }, refused: { answer.resume(returning: false) }, isPage: true)))
+    }
+  }
+
+  /// Opens a link from a page that was brought in. The page can pretend one was tapped, and an address can carry
+  /// something away, so the person is asked once about each place.
+  private func follow(_ address: String) {
+    let address = Self.plain(address)
+    guard let url = URL(string: address), let scheme = url.scheme?.lowercased() else { return }
+    let isSite = ["http", "https"].contains(scheme)
+    // No site's name has a colon in it, so a yes to a site is never a yes to another app.
+    guard let place = isSite ? url.host()?.lowercased() : scheme + ":", !place.isEmpty else { return }
+    Task {
+      guard await permit(AppRecord.opening(place), "Open \(isSite ? place : "another app")?", (isSite ? "This app has a link to \(place)." : "This app has a link that starts with “\(place)”, which another app opens.") + warning, action: "Open") else { return }
+      lastTap = .now
+      leave(for: address)
+    }
   }
 
   private func ask(_ new: Question) {
@@ -391,7 +450,9 @@ import SwiftUI
     if self.screens != screens { self.screens = screens }
     if !pages.isEmpty {
       let here = Set(([tree] + screens.values).flatMap { $0.all("Page").map(\.id) })
+      let gone = pages.filter { !here.contains($0.key) }
       pages = pages.filter { here.contains($0.key) }
+      gone.values.forEach { $0.close() }
     }
   }
 
@@ -472,8 +533,11 @@ import SwiftUI
 
   private var tappedJustNow: Bool { lastTap > .now.addingTimeInterval(-20) }
 
+  /// One that was turned toward this phone is turned back.
+  private static func plain(_ address: String) -> String { address.hasPrefix("wheel-page://") ? "https" + address.dropFirst(10) : address }
+
   private func leave(for address: String) {
-    guard tappedJustNow, let url = URL(string: address), let scheme = url.scheme?.lowercased(), !["file", "javascript", "data"].contains(scheme) else { return }
+    guard tappedJustNow, let url = URL(string: Self.plain(address)), let scheme = url.scheme?.lowercased(), !["file", "javascript", "data"].contains(scheme) else { return }
     UIApplication.shared.open(url) { [weak self] opened in
       if !opened { self?.ask(Question(title: "Couldn't open that", message: "The app it needs isn't on this phone.", action: "")) }
     }
@@ -481,25 +545,40 @@ import SwiftUI
 
   // MARK: Sites
 
-  private func request(_ text: String, _ callback: Int) {
-    guard let url = URL(string: text), url.scheme == "https", let site = url.host() else { return reply(callback, false, "Only https addresses work.") }
-    if allowed.contains(site) { return fetch(url, callback) }
-    // Anything it can read, it could also send. Say so while there's a choice.
-    let readable = (connectors?.all ?? []).filter { allowed.contains($0.id) }.map(\.name) + allowed.compactMap(AppRecord.app).compactMap { neighbor($0)?.name }.sorted()
-    let warning = readable.isEmpty ? "" : " It can also read your \(readable.formatted()), so it could send that there."
-    ask(Question(title: "Connect to \(site)?", message: "This app wants to load data from \(site).\(warning)", action: "Allow", wish: Wish(permission: site, callback: callback) { [weak self] in self?.fetch(url, callback) }))
+  private func request(_ text: String, _ callback: Int, hops: Int = 0) {
+    guard let url = URL(string: text), let site = Outside.site(url) else { return reply(callback, false, "Only https addresses work.") }
+    if allowed.contains(site) { return fetch(url, callback, hops) }
+    let asker = engine
+    ask(Question(title: "Connect to \(site)?", message: "This app wants to load data from \(site).\(warning)", action: "Allow", wish: Wish(permission: site, granted: { [weak self] in self?.fetch(url, callback, hops) }, refused: { [weak self] in self?.reply(callback, false, Self.no, to: asker) })))
+  }
+  private static let no = "You didn't allow this."
+
+  /// Anything it can read, it could also send. Say so while there's a choice.
+  var warning: String {
+    let sources = used.union(allowed)
+    let readable = (connectors?.all ?? []).filter { sources.contains($0.id) }.map(\.name) + sources.compactMap(AppRecord.app).compactMap { neighbor($0)?.name }.sorted()
+    return readable.isEmpty ? "" : " It can also read your \(readable.formatted()), so it could send that there."
   }
 
-  /// Keeps no cookies or cache, so sites can't follow someone from one mini app to another.
-  private static let web = URLSession(configuration: .ephemeral)
+  /// The same the other way round: where something it's about to read could go.
+  private var outlets: String {
+    let sites = Set(allowed.compactMap(AppRecord.site)).sorted()
+    return (sites.isEmpty ? "" : " It also connects to \(sites.formatted()), so it could send that there.") + (allowed.contains(AppRecord.agent) ? " It also asks your agent things, so it could send that there." : "")
+  }
 
-  private func fetch(_ url: URL, _ callback: Int) {
+  private func fetch(_ url: URL, _ callback: Int, _ hops: Int) {
     let asker = engine
     Task {
       do {
-        let (data, response) = try await Self.web.data(from: url)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw Problem(message: "\(url.host() ?? "The site") answered with error \(status).") }
+        let (data, response): (Data, HTTPURLResponse)
+        switch try await web.load(URLRequest(url: url)) {
+        case .here(let found, let answer): (data, response) = (found, answer)
+        case .moved(let next):
+          guard hops < 5 else { throw Problem(message: "\(url.host() ?? "The site") keeps sending it somewhere else.") }
+          if engine === asker { request(next.url?.absoluteString ?? "", callback, hops: hops + 1) }
+          return
+        }
+        guard (200..<300).contains(response.statusCode) else { throw Problem(message: "\(url.host() ?? "The site") answered with error \(response.statusCode).") }
         guard data.count < 2_000_000 else { throw Problem(message: "That download is too large.") }
         reply(callback, true, String(decoding: data, as: UTF8.self), to: asker)
       } catch { reply(callback, false, error.localizedDescription, to: asker) }
@@ -513,10 +592,8 @@ import SwiftUI
     guard let app = neighbor(id) else { return reply(callback, false, "That app isn't on this phone any more.") }
     let permission = AppRecord.reading(id), asker = engine
     guard allowed.contains(permission) else {
-      let sites = allowed.filter { $0.contains(".") }.sorted()
-      let warning = sites.isEmpty ? "" : " It also loads from \(sites.formatted()), so it could send that there."
-      return ask(Question(title: "Let this app read \(app.name)?", message: "It sees everything you've saved in \(app.name), but can't change it.\(warning)\(audience)", action: "Allow",
-                          wish: Wish(permission: permission, callback: callback) { [weak self] in self?.read(id, callback) }))
+      return ask(Question(title: "Let this app read \(app.name)?", message: "It sees everything you've saved in \(app.name), but can't change it.\(outlets)\(audience)", action: "Allow",
+                          wish: Wish(permission: permission, granted: { [weak self] in self?.read(id, callback) }, refused: { [weak self] in self?.reply(callback, false, Self.no, to: asker) })))
     }
     Task {
       do { reply(callback, true, try await app.data(), to: asker) } catch { reply(callback, false, "\(app.name) couldn't be read.", to: asker) }
@@ -527,20 +604,21 @@ import SwiftUI
 
   private func use(_ id: String, _ name: String, _ arguments: String, _ callback: Int) {
     guard let connectors, let service = connectors.name(id) else { return reply(callback, false, "\(id) isn't connected.") }
+    let asker = engine, refused = { [weak self] in self?.reply(callback, false, Self.no, to: asker); return () }
     guard let connector = connectors[id], !connector.signedOut else {
       let again = connectors[id] != nil
-      return ask(Question(title: again ? "Sign in to \(service) again?" : "Connect \(service)?", message: "This app reads from \(service). You sign in on \(service)'s own page.", action: again ? "Sign In" : "Connect",
-                          wish: Wish(permission: id, callback: callback) { [weak self] in self?.connect(id, then: { self?.use(id, name, arguments, callback) }, or: callback) }))
+      return ask(Question(title: again ? "Sign in to \(service) again?" : "Connect \(service)?", message: "This app reads from \(service). You sign in on \(service)'s own page.\(allowed.contains(id) ? "" : outlets + audience)", action: again ? "Sign In" : "Connect",
+                          wish: Wish(permission: id, granted: { [weak self] in self?.connect(id, then: { self?.use(id, name, arguments, callback) }, or: callback) }, refused: refused)))
     }
     guard let tool = connector.tools.first(where: { $0.name == name }) else { return reply(callback, false, "\(service) can't do \(name).") }
     let permission = tool.reads ? id : "\(id)/\(name)"
     if !tool.reads && !tappedJustNow { return reply(callback, false, "\(service) can only be changed right after a tap.") }
     if allowed.contains(permission) { return run(tool, on: id, arguments, callback) }
-    let (title, message) = if tool.reads { ("Let this app read your \(service)?", "It can't change anything there unless you allow that too.\(audience)") }
+    let (title, message) = if tool.reads { ("Let this app read your \(service)?", "It can't change anything there unless you allow that too.\(outlets)\(audience)") }
       else if tool.unlabelled == true { ("Let this app use “\(tool.title)” in \(service)?", "\(service) doesn't say whether this can change anything. The app can use it again whenever you tap something that needs it.") }
       else { ("Let this app change things in \(service)?", "It wants to use “\(tool.title)”. It can do that again whenever you tap something that needs it.") }
     ask(Question(title: title, message: message,
-                 action: "Allow", wish: Wish(permission: permission, callback: callback) { [weak self] in self?.run(tool, on: id, arguments, callback) }))
+                 action: "Allow", wish: Wish(permission: permission, granted: { [weak self] in self?.run(tool, on: id, arguments, callback) }, refused: refused)))
   }
 
   private func run(_ tool: Tool, on id: String, _ arguments: String, _ callback: Int) {

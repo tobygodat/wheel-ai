@@ -46,7 +46,7 @@
         el.dispatchEvent(new Event("input", { bubbles: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
       } else if (el.tagName === "SELECT") { el.selectedIndex = el.options.length - 1; el.dispatchEvent(new Event("change", { bubbles: true })); }
-      else if (el.tagName !== "A") el.click();
+      else if (el.tagName !== "A") el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
     },
   };
 })()

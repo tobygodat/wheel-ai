@@ -3,13 +3,16 @@ import UniformTypeIdentifiers
 
 /// An app on its way to another phone: its code, and how it's dressed. Nothing that was saved in it goes along.
 nonisolated struct Parcel: Codable, Equatable, Sendable {
-  var format = Parcel.latest
+  var format = 1
   var name: String, symbol: String, color: String, code: String
   var arrangement: Arrangement?
   var choice: IconChoice?
   var pot: Pot?
+  /// The pictures, fonts and the like of an app that was brought in, by the names its code has for them.
+  var assets: [String: Data]?
 
-  static let latest = 1, limit = 4_000_000
+  /// Apps that were brought in came with 2. Everything else still says 1, so an older wheel.ai can open it.
+  static let latest = 2, limit = 60_000_000
 
   init(name: String, symbol: String, color: String, code: String, arrangement: Arrangement? = nil, choice: IconChoice? = nil, pot: Pot? = nil) {
     (self.name, self.symbol, self.color, self.code, self.arrangement, self.choice, self.pot) = (name, symbol, color, code, arrangement, choice, pot)
@@ -23,6 +26,19 @@ nonisolated struct Parcel: Codable, Equatable, Sendable {
     guard let read = try? JSONDecoder().decode(Parcel.self, from: data), read.code.contains("app(") else { throw Problem(message: "There's no app in that file.") }
     self = read.clean
   }
+
+  /// One with everything its code needs from the cellar in it.
+  func packed() -> Parcel {
+    let source = Source(code)
+    guard source.isWeb else { return self }
+    var full = self
+    full.format = 2
+    full.assets = Dictionary(uniqueKeysWithValues: Cellar.names(in: source).compactMap { name in Cellar.data(name).map { (name, $0) } })
+    return full
+  }
+
+  /// Puts those in this phone's cellar. Each goes under the name for what's really in it, whatever it was sent as.
+  func unpack() throws { for data in (assets ?? [:]).values { _ = try Cellar.keep(data) } }
 
   /// The same with anything that couldn't be drawn left out.
   var clean: Parcel {
@@ -66,11 +82,13 @@ nonisolated struct Package: Transferable {
   }
 
   func file() async throws -> URL {
-    guard let parcel = await Shared.library.parcel(id) else { throw Problem(message: "That app is gone.") }
+    guard let parcel = await Shared.library.parcel(id)?.packed() else { throw Problem(message: "That app is gone.") }
+    let data = try JSONEncoder().encode(parcel)
+    guard data.count <= Parcel.limit else { throw Problem(message: "\(name) is too big to send.") }
     let folder = URL.temporaryDirectory.appending(path: UUID().uuidString), title = name.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters)).joined(separator: " ")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let file = folder.appending(path: (title.isEmpty || title.hasPrefix(".") ? "App" : title) + ".wheel")
-    try JSONEncoder().encode(parcel).write(to: file)
+    try data.write(to: file)
     return file
   }
 }

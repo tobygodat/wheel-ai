@@ -32,6 +32,9 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         NSLocalNetworkUsageDescription: So you can use an app together with people near you.
         NSBonjourServices: [_wheelai._tcp]
+        # iOS offers the camera behind any file button on a page, and ends an app that has no words for it.
+        NSCameraUsageDescription: So you can take a photo when an app asks you for one.
+        NSMicrophoneUsageDescription: So a video you take for an app has sound.
         CFBundleURLTypes:
           - CFBundleURLName: com.tobygodat.wheel
             CFBundleURLSchemes: [wheelai]
@@ -45,6 +48,10 @@ targets:
             CFBundleTypeRole: Editor
             LSHandlerRank: Owner
             LSItemContentTypes: [com.tobygodat.wheel.app]
+          - CFBundleTypeName: Web page or zip
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.html, public.zip-archive]
         LSApplicationCategoryType: public.app-category.productivity
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

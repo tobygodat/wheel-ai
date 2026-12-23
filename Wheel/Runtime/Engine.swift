@@ -75,6 +75,8 @@ nonisolated final class Engine: @unchecked Sendable {
   func fire(_ timer: Int) throws -> Commit { try commit("fire", [timer]) }
   func navigate(_ ids: [String]) throws -> Commit { try commit("navigate", [JSON.array(ids.map(JSON.string)).text]) }
   func info() throws -> JSON { try decode(text("info", [])) }
+  /// What a page that was brought in has kept.
+  func saved(_ name: String) throws -> JSON { try decode(text("saved", [name])) }
   func rehearse() throws -> Rehearsal { try decode(text("rehearse", [], within: 6)) }
   /// Goes back to a page the rehearsal found, by its place in `Rehearsal.pages`.
   func visit(_ page: Int) throws -> Commit { try commit("visit", [page]) }

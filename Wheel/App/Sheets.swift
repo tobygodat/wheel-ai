@@ -21,8 +21,10 @@ struct VersionsView: View {
   let app: AppRecord
   @Environment(Library.self) private var library
   @Environment(\.dismiss) private var dismiss
+  @State private var delivery: Delivery?
 
   var body: some View {
+    let code = library.code(app.id, app.current) ?? ""
     NavigationStack {
       List {
         Section {
@@ -40,11 +42,15 @@ struct VersionsView: View {
             }.buttonStyle(.plain)
           }
         } footer: { Text("Tap one to use it. What you've saved stays the same.") }
-        Section { NavigationLink("Code") { CodeView(code: library.code(app.id, app.current) ?? "") } }
+        Section {
+          if Source(code).isWeb { Button("Replace with Newer Files") { delivery = .init(over: app.id) } }
+          NavigationLink("Code") { CodeView(code: code) }
+        }
       }
       .navigationTitle(app.name).navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
     }.presentationDetents([.medium, .large]).presentationBackground(Color(uiColor: .systemGroupedBackground))
+      .sheet(item: $delivery) { BringSheet(delivery: $0) }
   }
 }
 
