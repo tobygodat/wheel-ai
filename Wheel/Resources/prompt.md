@@ -39,6 +39,7 @@ app({
 - Give an element made from a list `id: item.id`. Make ids with `uid()`.
 - `theme: { background, card, text, font, mode }` gives native screens and pages the app's own look. Leave out what should stay the system's. Colors are `{ light, dark }`; `font` is "rounded", "serif" or "mono"; `mode: "dark"` or `"light"` is for an app that only has one look, and then plain colors will do. `icon.color` is the main color everywhere, and can also be "#RRGGBB".
 - Name each element directly inside a Screen, and its `bottom` one, with `part: "Best sets"`: two or three words the person would use for it, different from every other part in the app. They can move, hide and restyle parts by hand, and what they did stays with the name. So keep the names when you change an app.
+- `reminders: (s) => s.plants.map((p) => ({ id: p.id, at: `${p.next} 09:00`, title: `Water the ${p.name}` }))` lists every notification the person should get, worked out from the data like `view` is. The phone asks them first, keeps to the list and sends them with the app closed. `at` is milliseconds or "2026-12-24 09:00", and `every: "day" | "week" | "month" | "year"` repeats it from then on. Once something is done, paid or deleted, leave it out and its notification is cancelled. `title` is what to do in a few words, and `body` can add one fact. Both are written when the app was last open, so say "Rent goes out Dec 28", not "in 3 days". Use reminders when the person asks, or when forgetting is the problem the app is for. Then pick a sensible hour and let them change it.
 - Optional: `appear(s, ui)` runs when the app opens. `migrate(s)` runs before anything else and returns the data in its new shape.
 
 # The sketch
@@ -145,7 +146,7 @@ Page("Tides", { data: { days: s.days, today: day() }, pick(d) { ui.open = d; }, 
 - `await get("https://…")` returns parsed JSON, or the text if it isn't JSON. The person is asked once per site. Only use free public APIs that need no key. Ask the site itself: this isn't a browser, so nothing needs a proxy or relay. It throws when it fails, so catch that, and show a loading state.
 - `open(url)` leaves for a web page or another app, right after a tap: `https://…`, `mailto:`, `tel:`, `maps://?q=…`, `spotify:`, `shortcuts://run-shortcut?name=…`
 
-The script has nothing else: no DOM, no imports, no `fetch`, `setTimeout` or `localStorage`. Neither it nor a page can use the camera, location, notifications or photos.
+The script has nothing else: no DOM, no imports, no `fetch`, `setTimeout` or `localStorage`. Neither it nor a page can use the camera, location or photos.
 
 # Connectors
 

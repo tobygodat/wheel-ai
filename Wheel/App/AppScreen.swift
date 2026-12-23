@@ -112,7 +112,7 @@ struct AppScreen: View {
                  : .init(title: "Stop changing it", symbol: "stop") { library.cancel(id) }]
     if app?.problem == nil { items.append(.init(title: "Arrange", symbol: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }) }
     items += [.init(title: "App icon", symbol: "app.badge.checkmark") { sheet = .icon }, .init(title: "Versions", symbol: "clock.arrow.circlepath") { sheet = .versions }]
-    if !record.allowed.isEmpty { items.append(.init(title: "Permissions", symbol: "hand.raised") { sheet = .permissions }) }
+    if !record.allowed.isEmpty || record.reminding != nil { items.append(.init(title: "Permissions", symbol: "hand.raised") { sheet = .permissions }) }
     items += [.init(title: "Add to Home Screen", symbol: "plus.app") { sheet = .place }, .init(title: "All apps", symbol: "square.grid.2x2", away: true) { router.showLibrary() }]
     return items
   }
@@ -162,8 +162,8 @@ enum Overlay {
   static func ask(_ question: MiniApp.Question, in app: MiniApp) async {
     guard let front = await front(), app.question?.id == question.id else { return }
     let alert = UIAlertController(title: question.title, message: question.message.isEmpty ? nil : question.message, preferredStyle: .alert)
-    let asks = question.callback != nil || question.wish != nil
-    if asks { alert.addAction(UIAlertAction(title: question.wish == nil ? "Cancel" : question.action == "Allow" ? "Don't Allow" : "Not Now", style: .cancel) { _ in app.answer(question, yes: false) }) }
+    let asks = question.callback != nil || question.wish != nil || question.decide != nil
+    if asks { alert.addAction(UIAlertAction(title: question.wish == nil && question.decide == nil ? "Cancel" : question.action == "Allow" ? "Don't Allow" : "Not Now", style: .cancel) { _ in app.answer(question, yes: false) }) }
     alert.addAction(UIAlertAction(title: asks ? question.action : "OK", style: question.destructive ? .destructive : .default) { _ in app.answer(question, yes: true) })
     front.present(alert, animated: true)
   }

@@ -30,6 +30,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
 | `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
 | `Wheel/Library` | Stores each app's code versions separately from its data |
+| `Wheel/Reminders` | Sends the notifications apps ask for, on time and with the apps closed |
 | `Wheel/HomeScreen` | Lets Shortcuts open an app directly, which is how icons work |
 
 To add a primitive, name it in `prelude.js`, draw it in `NodeView.swift` and describe it in `prompt.md`.
@@ -49,6 +50,10 @@ To change an icon later, hold an app in the library or open its menu and choose 
 ![A clay pot being shaped, the same pot glazed blue and fired, the sketch of a coffee app with its button moved to the top, and the finished app in the same order and color](assets/making.png)
 
 The time left comes from how fast the agent is writing and how long its other apps have been.
+
+## Reminders
+
+Ask for one ("remind me the morning before each bill") and the app lists what it wants sent, worked out from its data. The phone sends them itself, so there is no server, and they arrive with wheel.ai closed. Tapping one opens the app it came from. Mark a bill as paid and its reminder is cancelled. An app asks once before its first one, and you can turn them off under Permissions. iOS keeps 64 waiting for all your apps together, so the soonest go first.
 
 ## Connectors
 

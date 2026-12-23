@@ -52,11 +52,13 @@ import SwiftUI
   @ObservationIgnored private var pictures: [String: UIImage] = [:]
   @ObservationIgnored private let root: URL
   @ObservationIgnored private let connectors: Connectors?
+  @ObservationIgnored private let reminders: Reminders?
   private let log = Logger(subsystem: "com.tobygodat.wheel", category: "library")
 
-  init(root: URL = URL.applicationSupportDirectory.appending(path: "Apps"), connectors: Connectors? = nil) {
+  init(root: URL = URL.applicationSupportDirectory.appending(path: "Apps"), connectors: Connectors? = nil, reminders: Reminders? = nil) {
     self.root = root
     self.connectors = connectors
+    self.reminders = reminders
     let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
     apps = folders.compactMap { try? JSONDecoder().decode(AppRecord.self, from: Data(contentsOf: $0.appending(path: "app.json"))) }
       .sorted { $0.created > $1.created }
@@ -271,9 +273,31 @@ import SwiftUI
       guard let self, var app = self[id] else { return }
       app.allowed.insert(permission)
       save(app)
-    }, keep: { [weak self] in self?.keep($0, for: id) })
+    }, keep: { [weak self] in self?.keep($0, for: id) }, remind: { [weak self] list in
+      guard let self, self[id] != nil, visits[id] == visit else { return false }
+      note(list, for: id)
+      return self[id]?.reminding == nil && !list.isEmpty
+    }, reminding: { [weak self] yes in Task { await self?.remind(yes, for: id) } })
     running[id] = app
     return app
+  }
+
+  /// Keeps the list with the app, so the schedule can be put together without running any code.
+  private func note(_ list: [Reminder], for id: String) {
+    guard var app = self[id], app.reminders ?? [] != list else { return }
+    app.reminders = list.isEmpty ? nil : list
+    save(app)
+    if app.reminding == true { reminders?.sync(apps) }
+  }
+
+  /// Turns an app's reminders on or off. iOS has a say as well, once for all of wheel.ai.
+  func remind(_ yes: Bool, for id: String) async {
+    let allowed = yes ? await reminders?.allow() ?? false : false
+    guard var app = self[id] else { return }
+    app.reminding = allowed
+    save(app)
+    reminders?.sync(apps)
+    if yes, !allowed { running[id]?.tell("Notifications are off", "Turn them on for wheel.ai in Settings. Then turn on reminders in this app's menu, under Permissions.") }
   }
 
   func revoke(_ permission: String, from id: String) {
@@ -294,12 +318,15 @@ import SwiftUI
   /// Works out every app's line again. "3 of 8 glasses" is wrong the next morning, even if nobody has opened the app.
   func refresh() async {
     for app in apps {
-      guard let code = code(app.id, app.current), let line = await Self.glance(code, state(app.id)) else { continue }
-      if var now = self[app.id], now.current == app.current, now.glance != line { now.glance = line; save(now) }
+      guard let code = code(app.id, app.current), let new = await Self.glance(code, state(app.id)) else { continue }
+      guard var now = self[app.id], now.current == app.current else { continue }
+      if now.glance != new.line { now.glance = new.line; save(now) }
+      if running[app.id] == nil { note(new.reminders, for: app.id) }
     }
+    reminders?.sync(apps)
   }
 
-  @concurrent private nonisolated static func glance(_ code: String, _ state: String?) async -> String? {
+  @concurrent private nonisolated static func glance(_ code: String, _ state: String?) async -> Glance? {
     try? Engine(code: code, host: Host()).glance(state: state)
   }
 
@@ -307,6 +334,7 @@ import SwiftUI
     cancel(id)
     running[id] = nil
     apps.removeAll { $0.id == id }
+    reminders?.sync(apps)
     try? FileManager.default.removeItem(at: folder(id))
   }
 

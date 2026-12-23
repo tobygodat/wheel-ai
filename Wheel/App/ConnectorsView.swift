@@ -129,7 +129,15 @@ struct PermissionsView: View {
   var body: some View {
     NavigationStack {
       List {
-        Section {
+        if let on = app.reminding {
+          Section {
+            Toggle(isOn: Binding { library[app.id]?.reminding ?? on } set: { yes in Task { await library.remind(yes, for: app.id) } }) {
+              Text("Reminders")
+              Text(coming)
+            }.tint(.green)
+          }
+        }
+        if !app.allowed.isEmpty || app.reminding == nil { Section {
           ForEach(app.allowed.sorted(), id: \.self) { permission in
             let (title, detail) = words(permission)
             HStack {
@@ -139,11 +147,18 @@ struct PermissionsView: View {
             }
           }
           if app.allowed.isEmpty { Text("Nothing").foregroundStyle(.secondary) }
-        } footer: { Text("\(app.name) asks again the next time it needs something you've removed.") }
+        } footer: { Text("\(app.name) asks again the next time it needs something you've removed.") } }
       }
       .navigationTitle("Permissions").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
     }.tint(.primary).presentationDetents([.medium, .large])
+  }
+
+  /// The next one, so turning them off is a choice about something.
+  private var coming: String {
+    guard library[app.id]?.reminding == true else { return "None will be sent" }
+    let next = (library[app.id]?.reminders ?? []).compactMap { one in one.slots(after: .now).first.map { (one.title, $0.next) } }.min { $0.1 < $1.1 }
+    return next.map { "Next: \($0.0), \($0.1.formatted(.dateTime.month().day().hour().minute()))" } ?? "None coming up"
   }
 
   private func words(_ permission: String) -> (String, String) {

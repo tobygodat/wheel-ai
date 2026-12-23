@@ -15,7 +15,7 @@
   ];
   const ALIASES = { onTap: "tap", onPress: "tap", action: "tap", onChange: "change", onSubmit: "submit", onDelete: "remove", onClose: "close", label: "text", title: "text", icon: "symbol" };
 
-  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [];
+  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [], reminded = null;
 
   const isNode = (x) => x !== null && typeof x === "object" && x.__node === true;
 
@@ -89,13 +89,29 @@
   }
   const glance = () => (def.glance ? String(def.glance(state) ?? "") : null);
 
+  // The notifications the app wants sent, from its data. One that makes no sense is left out, except while
+  // checking, when the agent should hear about it.
+  function reminders() {
+    const list = def.reminders ? def.reminders(state) : [];
+    if (!Array.isArray(list)) throw new Error("reminders(state) must return a list");
+    return list.flat().filter(Boolean).flatMap((r) => {
+      const at = typeof r.at === "string" ? new Date(/^\d{4}-\d\d-\d\d$/.test(r.at) ? r.at + "T09:00" : r.at.replace(" ", "T")).getTime() : Number(r.at);
+      const missing = !r.title ? "a title" : !(at > 1e11) ? `a time it can use: \`at\` is ${JSON.stringify(r.at)}, not milliseconds or "2026-12-24 09:00"`
+        : r.every && !["day", "week", "month", "year"].includes(r.every) ? "`every` to be day, week, month or year" : null;
+      if (missing && nextId !== null) throw new Error(`The reminder ${JSON.stringify(r.title ?? r.id ?? "")} needs ${missing}`);
+      return missing ? [] : [{ id: String(r.id ?? r.title), at, title: String(r.title), body: r.body ? String(r.body) : null, every: r.every || null }];
+    });
+  }
+
   function commit() {
     handlers = {}; screens = {};
     const tree = flatten(asScreen(def.view(state, ui)), "");
     const text = JSON.stringify(state);
     const changed = text !== saved;
     saved = text;
-    return JSON.stringify({ tree, screens, state: changed ? text : null, glance: glance() });
+    const wanted = reminders(), list = JSON.stringify(wanted), moved = list !== reminded;
+    reminded = list;
+    return JSON.stringify({ tree, screens, state: changed ? text : null, glance: glance(), reminders: moved ? wanted : null });
   }
 
   const report = (e) => host.fail(String((e && e.message) || e), (e && e.line) || 0);
@@ -138,11 +154,11 @@
       load(text);
       ui = { ...(def.ui ?? {}) };
       const first = commit();
-      if (def.appear) { settle(def.appear(state, ui)); return commit(); }
+      if (def.appear) { settle(def.appear(state, ui)); reminded = null; return commit(); }
       return first;
     },
-    // Just the line for the library, without opening the app.
-    glance(text) { load(text); return glance() ?? ""; },
+    // Just the line for the library and the reminders, without opening the app.
+    glance(text) { load(text); return JSON.stringify({ line: glance() ?? "", reminders: reminders() }); },
     info: () => JSON.stringify({ name: String(def?.name ?? ""), symbol: String(def?.icon?.symbol ?? ""), color: String(def?.icon?.color ?? ""), theme: def?.theme ?? {} }),
     call(id, arg) {
       const fn = handlers[id];

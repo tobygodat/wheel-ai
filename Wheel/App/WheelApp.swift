@@ -3,12 +3,16 @@ import SwiftUI
 /// The objects everything hangs off. App Intents need them as well as the views.
 enum Shared {
   static let connectors = Connectors()
-  static let library = Library(connectors: connectors)
+  static let reminders = Reminders()
+  static let library = Library(connectors: connectors, reminders: reminders)
   static let connection = Connection()
   static let router = Router()
 }
 
 @main struct WheelApp: App {
+  // Before anything is on screen, or iOS drops the tap that opened wheel.ai.
+  init() { Shared.reminders.listen() }
+
   var body: some Scene {
     WindowGroup {
       RootView()
