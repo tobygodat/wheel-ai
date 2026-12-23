@@ -49,6 +49,20 @@ struct RuntimeTests {
     #expect(glance == "1 so far")
   }
 
+  /// SwiftUI drops the keyboard from a field whose id changes, whatever `keepFocus` says.
+  @Test func aFieldStaysItselfWhenTheListAboveItGrows() throws {
+    let app = MiniApp(code: """
+    app({ name: "Friends", state: { names: ["Ana"] }, ui: { name: "" }, view: (s, ui) => Screen("Friends", Section(
+      s.names.map((n) => Row(n, { id: n })),
+      TextField("Add a person", { bind: [ui, "name"], keepFocus: true, submit: () => { s.names.push(ui.name); ui.name = ""; } }))) })
+    """, state: nil, tint: .blue)
+    let field = try #require(app.tree?.first { $0.kind == "TextField" })
+    app.send(field, "change", .string("Max"))
+    app.send(field, "submit", .string("Max"))
+    #expect(app.tree?.first { $0.string("text") == "Max" } != nil)
+    #expect(app.tree?.first { $0.kind == "TextField" }?.id == field.id)
+  }
+
   @Test func dataSurvivesNewCode() throws {
     let app = MiniApp(code: counter, state: #"{"n":41}"#, tint: .teal)
     app.replace(code: """

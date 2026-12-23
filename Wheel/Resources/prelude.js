@@ -65,8 +65,10 @@
       }
     }
     const seen = new Set();
+    // Counted without the ones that have ids, so a field keeps its place when a list above it grows.
+    let loose = 0;
     n.kids.forEach((k, i) => {
-      let key = String(k.props.id ?? i);
+      let key = String(k.props.id ?? loose++);
       if (seen.has(key)) key += "#" + i;
       seen.add(key);
       out.kids.push(flatten(k, path + "/" + key));
