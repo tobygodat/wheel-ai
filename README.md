@@ -30,7 +30,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | `Wheel/Arrange` | Lets you rearrange an app by hand, and lays that over whatever code the agent writes |
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
 | `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
-| `Wheel/Library` | Stores each app's code versions separately from its data |
+| `Wheel/Library` | Stores each app's code versions separately from its data, and lets one app read another's |
 | `Wheel/Reminders` | Sends the notifications apps ask for, on time and with the apps closed |
 | `Wheel/HomeScreen` | Lets Shortcuts open an app directly, which is how icons work |
 
@@ -93,6 +93,14 @@ Claude Opus 5.6 wrote this one from "Show my tasks due today and let me tick the
 You can take any of these back from the app's menu under Permissions, or under Connectors.
 
 To add a service to the list, give it a line in `Connector.known`. It has to let apps register themselves with a `http://127.0.0.1` return address.
+
+## Apps that read each other
+
+"A budget that adds up my bills and what I owe from Split" works, if you already have those two apps. The new one asks once for each app it wants to read. It can't change anything in them, and you can take it back under Permissions.
+
+![An app called Per Day asking to read Till Payday, the four bills it brought in, and the amount left to spend each day](assets/neighbors.png)
+
+While it makes the new app, the agent doesn't see what's in the others. It gets their names and what you asked for when you made them, and made-up data in the same shape to write against. What the new app then keeps for itself is like anything else saved in it: ask for a change later, and the start of it goes to the agent. If one of the others has read from a service your agent isn't allowed to look at, the app that reads it is treated the same way.
 
 ## Build
 

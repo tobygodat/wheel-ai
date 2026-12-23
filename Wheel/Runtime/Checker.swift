@@ -18,6 +18,8 @@ nonisolated enum Checker {
   struct Props: Sendable {
     var connectors: [Connector] = []
     var results: [Look] = []
+    /// Made-up data for each of the person's other apps that the code reads, by id.
+    var apps: [String: String] = [:]
 
     /// The real result closest to what was asked: same tool, most arguments in common.
     func result(_ tool: String, _ arguments: JSON) -> String? {
@@ -122,6 +124,10 @@ nonisolated enum Checker {
              let arguments = (try? JSONDecoder().decode(JSON.self, from: Data(arguments.utf8))) ?? .null
              if let complaint = self.complaint(connector, name, arguments) { self.wrong.withLock { $0.uses.append(complaint) } }
              self.calls.withLock { $0.append(Call(id: id, tool: "\(connector)/\(name)", arguments: arguments)) }
+           },
+           other: { app, id in
+             if self.props.apps[app] == nil { self.wrong.withLock { $0.uses.append("There's no other app with the id \"\(app)\".") } }
+             self.calls.withLock { $0.append(Call(id: id, tool: AppRecord.reading(app))) }
            })
     }
 
@@ -133,7 +139,7 @@ nonisolated enum Checker {
     func answer(_ engine: Engine) throws {
       for _ in 0..<40 {
         guard let call = next() else { return }
-        if let result = props.result(call.tool, call.arguments) { _ = try engine.answer(call.id, ok: true, result) }
+        if let result = AppRecord.app(call.tool).map({ props.apps[$0] }) ?? props.result(call.tool, call.arguments) { _ = try engine.answer(call.id, ok: true, result) }
       }
     }
 

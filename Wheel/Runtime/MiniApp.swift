@@ -61,7 +61,7 @@ import SwiftUI
   @ObservationIgnored private var allowed: Set<String>
   /// Changes and links to other apps only work just after a tap, so nothing happens behind the person's back.
   @ObservationIgnored private var lastTap = Date.distantPast
-  /// How many `get` and `tool` calls haven't been answered yet.
+  /// How many `get`, `tool` and `other` calls haven't been answered yet.
   @ObservationIgnored private var loading = 0
   @ObservationIgnored private let connectors: Connectors?
   @ObservationIgnored private let save: (_ state: String?, _ glance: String?) -> Void
@@ -74,12 +74,15 @@ import SwiftUI
   /// Takes the new list of reminders and says whether to ask the person about them.
   @ObservationIgnored private let remind: ([Reminder]) -> Bool
   @ObservationIgnored private let reminding: (Bool) -> Void
+  /// Another app on this phone, by its id.
+  @ObservationIgnored private let neighbor: (String) -> Neighbor?
 
   init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false, posing: Engine? = nil,
        save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in },
-       keep: @escaping (Arrangement) -> Void = { _ in }, remind: @escaping ([Reminder]) -> Bool = { _ in false }, reminding: @escaping (Bool) -> Void = { _ in }) {
+       keep: @escaping (Arrangement) -> Void = { _ in }, remind: @escaping ([Reminder]) -> Bool = { _ in false }, reminding: @escaping (Bool) -> Void = { _ in },
+       neighbor: @escaping (String) -> Neighbor? = { _ in nil }) {
     self.code = code; source = Source(code); self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
-    self.save = save; self.allow = allow; self.keep = keep; self.remind = remind; self.reminding = reminding
+    self.save = save; self.allow = allow; self.keep = keep; self.remind = remind; self.reminding = reminding; self.neighbor = neighbor
     self.arrangement = arrangement; self.isSketch = isSketch; isPosing = posing != nil; arranging = isSketch
     if let posing { engine = posing; theme = Theme(try? posing.info()["theme"]) } else { load() }
   }
@@ -385,6 +388,7 @@ import SwiftUI
       },
       get: { [weak self] url, callback in Task { @MainActor in self?.loading += 1; self?.request(url, callback) } },
       tool: { [weak self] connector, name, arguments, callback in Task { @MainActor in self?.loading += 1; self?.use(connector, name, arguments, callback) } },
+      other: { [weak self] id, callback in Task { @MainActor in self?.loading += 1; self?.read(id, callback) } },
       open: { [weak self] address in Task { @MainActor in self?.leave(for: address) } },
       timer: { [weak self] id, seconds, repeats in Task { @MainActor in self?.startTimer(id, seconds, repeats) } },
       cancel: { [weak self] id in Task { @MainActor in self?.timers.removeValue(forKey: id)?.cancel() } }
@@ -406,7 +410,7 @@ import SwiftUI
     }
   }
 
-  /// Answers a `get` or `tool` call, unless the app has been changed since. The new one didn't ask for it.
+  /// Answers a `get`, `tool` or `other` call, unless the app has been changed since. The new one didn't ask for it.
   private func reply(_ callback: Int, _ ok: Bool, _ text: String, to asker: Engine? = nil) {
     guard asker == nil || engine === asker else { return }
     loading = max(0, loading - 1)
@@ -428,7 +432,7 @@ import SwiftUI
     guard let url = URL(string: text), url.scheme == "https", let site = url.host() else { return reply(callback, false, "Only https addresses work.") }
     if allowed.contains(site) { return fetch(url, callback) }
     // Anything it can read, it could also send. Say so while there's a choice.
-    let readable = (connectors?.all ?? []).filter { allowed.contains($0.id) }.map(\.name)
+    let readable = (connectors?.all ?? []).filter { allowed.contains($0.id) }.map(\.name) + allowed.compactMap(AppRecord.app).compactMap { neighbor($0)?.name }.sorted()
     let warning = readable.isEmpty ? "" : " It can also read your \(readable.formatted()), so it could send that there."
     ask(Question(title: "Connect to \(site)?", message: "This app wants to load data from \(site).\(warning)", action: "Allow", wish: Wish(permission: site, callback: callback) { [weak self] in self?.fetch(url, callback) }))
   }
@@ -446,6 +450,23 @@ import SwiftUI
         guard data.count < 2_000_000 else { throw Problem(message: "That download is too large.") }
         reply(callback, true, String(decoding: data, as: UTF8.self), to: asker)
       } catch { reply(callback, false, error.localizedDescription, to: asker) }
+    }
+  }
+
+  // MARK: Other apps
+
+  /// Gives it what another app has saved, once the person has said that's all right.
+  private func read(_ id: String, _ callback: Int) {
+    guard let app = neighbor(id) else { return reply(callback, false, "That app isn't on this phone any more.") }
+    let permission = AppRecord.reading(id), asker = engine
+    guard allowed.contains(permission) else {
+      let sites = allowed.filter { $0.contains(".") }.sorted()
+      let warning = sites.isEmpty ? "" : " It also loads from \(sites.formatted()), so it could send that there."
+      return ask(Question(title: "Let this app read \(app.name)?", message: "It sees everything you've saved in \(app.name), but can't change it.\(warning)", action: "Allow",
+                          wish: Wish(permission: permission, callback: callback) { [weak self] in self?.read(id, callback) }))
+    }
+    Task {
+      do { reply(callback, true, try await app.data(), to: asker) } catch { reply(callback, false, "\(app.name) couldn't be read.", to: asker) }
     }
   }
 

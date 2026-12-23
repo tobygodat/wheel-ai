@@ -14,6 +14,8 @@ nonisolated struct Host: Sendable {
   var get: @Sendable (String, Int) -> Void = { _, _ in }
   /// Connector, tool, arguments as JSON text, and a callback id.
   var tool: @Sendable (String, String, String, Int) -> Void = { _, _, _, _ in }
+  /// Another app's id, and a callback id.
+  var other: @Sendable (String, Int) -> Void = { _, _ in }
   var open: @Sendable (String) -> Void = { _ in }
   var timer: @Sendable (Int, Double, Bool) -> Void = { _, _, _ in }
   var cancel: @Sendable (Int) -> Void = { _ in }
@@ -61,6 +63,8 @@ nonisolated final class Engine: @unchecked Sendable {
   func redraw() throws -> Commit { try commit("render", []) }
   /// The library's line and the reminders for this data, without opening the app.
   func glance(state: String?) throws -> Glance { try decode(text("glance", [state ?? NSNull()])) }
+  /// This data the way the code has it once it's loaded, for another app to read.
+  func data(state: String?) throws -> String { try text("data", [state ?? NSNull()]) }
   func call(_ id: String, _ arg: JSON? = nil) throws -> Commit { try commit("call", arg.map { [id, $0.text] } ?? [id]) }
   func fire(_ timer: Int) throws -> Commit { try commit("fire", [timer]) }
   func navigate(_ ids: [String]) throws -> Commit { try commit("navigate", [JSON.array(ids.map(JSON.string)).text]) }
@@ -137,11 +141,12 @@ nonisolated final class Engine: @unchecked Sendable {
     let tool: @convention(block) (String, String, String, JSValue, JSValue) -> Void = { [unowned self] connector, name, arguments, yes, no in
       host.tool(connector, name, arguments, keep(yes, no))
     }
+    let other: @convention(block) (String, JSValue, JSValue) -> Void = { [unowned self] id, yes, no in host.other(id, keep(yes, no)) }
     let open: @convention(block) (String) -> Void = { host.open($0) }
     let timer: @convention(block) (Int, Double, Bool) -> Void = { host.timer($0, $1, $2) }
     let cancel: @convention(block) (Int) -> Void = { host.cancel($0) }
     let object = JSValue(newObjectIn: context)!
-    let entries: [String: Any] = ["fail": fail, "haptic": haptic, "copy": copy, "share": share, "back": back, "ask": ask, "get": get, "tool": tool, "open": open, "timer": timer, "cancel": cancel]
+    let entries: [String: Any] = ["fail": fail, "haptic": haptic, "copy": copy, "share": share, "back": back, "ask": ask, "get": get, "tool": tool, "other": other, "open": open, "timer": timer, "cancel": cancel]
     for (name, block) in entries { object.setObject(block, forKeyedSubscript: name as NSString) }
     context.setObject(object, forKeyedSubscript: "__host" as NSString)
   }

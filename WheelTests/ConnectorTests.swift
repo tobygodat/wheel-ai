@@ -274,7 +274,8 @@ private func linear() throws -> Connector { Connector(id: "linear", name: "Linea
   }
 
   @Test func aPermissionIsForAServiceOrASite() {
-    #expect(AppRecord.service("linear") == "linear" && AppRecord.service("linear/create_issue") == "linear" && AppRecord.service("api.example.com") == nil)
+    #expect(AppRecord.source("linear") == "linear" && AppRecord.source("linear/create_issue") == "linear" && AppRecord.source("api.example.com") == nil)
+    #expect(AppRecord.source("app:b93440ba") == "app:b93440ba" && AppRecord.app("app:b93440ba") == "b93440ba" && AppRecord.app("linear") == nil)
   }
 
   /// A repair says what broke, but not whose row it was.
