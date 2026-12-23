@@ -1,3 +1,4 @@
+import CryptoKit
 import OSLog
 import SwiftUI
 
@@ -80,6 +81,8 @@ import SwiftUI
   }
 
   @ObservationIgnored private var running: [String: MiniApp] = [:]
+  /// The open apps that are used together with other phones.
+  private(set) var rooms: [String: Room] = [:]
   @ObservationIgnored private var visits: [String: UUID] = [:]
   @ObservationIgnored private var pictures: [String: UIImage] = [:]
   @ObservationIgnored private let root: URL
@@ -157,6 +160,12 @@ import SwiftUI
       for source in app.sources { if let other = AppRecord.app(source) { next.append(other) } else { found.insert(source) } }
     }
     return found
+  }
+
+  /// The services and other apps it has read from, by name.
+  func sources(of id: String) -> [String] {
+    let names = (self[id]?.sources ?? []).subtracting([AppRecord.elsewhere]).compactMap { source in AppRecord.app(source).map { self[$0]?.name } ?? connectors?.name(source) ?? source }
+    return Set(names).sorted()
   }
 
   private func neighbor(_ id: String) -> Neighbor? {
@@ -367,17 +376,104 @@ import SwiftUI
     return Parcel(name: app.name, symbol: app.symbol, color: app.color, code: code, arrangement: app.arrangement?.known(in: code), choice: app.chosenIcon, pot: app.pot)
   }
 
-  /// Adds an app from someone else as a new one, if it opens here, and returns its id. It starts with no data and no permissions.
-  func install(_ parcel: Parcel) async throws -> String {
+  /// Adds an app from someone else as a new one, if it opens here, and returns its id. It starts with no permissions, and
+  /// with no data unless it's one to use together.
+  func install(_ parcel: Parcel, state: String? = nil, seat: Seat? = nil, isPrivate: Bool = false) async throws -> String {
     let checked = await Checker.check(code: parcel.code, state: nil, alone: true)
     try Task.checkCancellation()
     guard !checked.name.isEmpty else { throw Problem(message: "This app doesn't open. Ask whoever sent it for a newer copy.") }
     let id = Self.newID()
-    try add(.init(code: parcel.code, note: "", checked: checked), to: id, request: "An app someone sent you")
+    try add(.init(code: parcel.code, note: "", checked: checked), to: id, request: seat == nil ? "An app someone sent you" : "An app you use together")
+    if let seat, let state, var app = self[id] {
+      try Data(state.utf8).write(to: folder(id).appending(path: "state.json"), options: .atomic)
+      remember(Room.Memory(shared: state, code: Room.mark(parcel.code)), for: id)
+      app.seat = seat
+      save(app)
+      if isPrivate { makePrivate(id) }
+    }
     if let arrangement = parcel.arrangement { keep(arrangement, for: id) }
     if let pot = parcel.pot { fire(pot, for: id) }
     if let choice = parcel.choice { choose(choice, for: id) }
     return id
+  }
+
+  // MARK: Together
+
+  /// Lets other phones use this app with this one while both have it open. Returns what they need to join.
+  func share(_ id: String) {
+    guard var app = self[id], app.seat == nil else { return }
+    app.seat = .new()
+    save(app)
+    gather(id)
+  }
+
+  /// Ends it for this phone. Everyone keeps the app, with what's in it now.
+  func unshare(_ id: String) {
+    rooms.removeValue(forKey: id)?.close(over: true)
+    try? FileManager.default.removeItem(at: folder(id).appending(path: "shared.json"))
+    guard var app = self[id] else { return }
+    app.seat = nil
+    save(app)
+  }
+
+  /// Finds the phone that shares an app, and gets the app and its data from it. `arrived` is called once it has those.
+  func join(_ invite: Invite, find: (Seat) async throws -> any Line = { try await Radio.host(of: $0) { _ in } }, arrived: () -> Void = {}) async throws -> String {
+    if let mine = apps.first(where: { $0.seat?.room == invite.seat.room }) { return mine.id }
+    let line = try await find(invite.seat)
+    defer { line.close() }
+    line.send(.hello(name: nil, code: nil))
+    for await case .now(let parcel?, let state, _, _, let isPrivate) in line.inbox {
+      guard parcel.format <= Parcel.latest else { throw Problem(message: "The other phone has a newer wheel.ai. Update yours to join.") }
+      arrived()
+      return try await install(parcel.clean, state: state, seat: invite.seat, isPrivate: isPrivate)
+    }
+    try Task.checkCancellation()
+    throw Problem(message: "The other phone went away. Try again.")
+  }
+
+  private func gather(_ id: String) {
+    guard rooms[id] == nil, let app = running[id], let seat = self[id]?.seat else { return }
+    let memory = try? JSONDecoder().decode(Room.Memory.self, from: Data(contentsOf: folder(id).appending(path: "shared.json")))
+    rooms[id] = Room(seat, app: app, desk: .init(memory: memory ?? .init(), keep: { [weak self] in self?.remember($0, for: id) }, parcel: { [weak self, weak app] in
+      var parcel = self?.parcel(id)
+      // The code on screen, which is the one the data goes with.
+      if let app { parcel?.code = app.code }
+      return parcel
+    }, update: { [weak self] in self?.follow($0, for: id) }, over: { [weak self] in
+      self?.unshare(id)
+      self?.running[id]?.tell("This isn't shared any more", "You keep the app, with what's in it now.")
+    }, isPrivate: { [weak self] in self?.isPrivate(id) == true }, makePrivate: { [weak self] in self?.makePrivate(id) }))
+  }
+
+  private func remember(_ memory: Room.Memory, for id: String) {
+    guard self[id] != nil else { return }
+    try? JSONEncoder().encode(memory).write(to: folder(id).appending(path: "shared.json"), options: .atomic)
+  }
+
+  /// Keeps what came from another phone away from this phone's agent too.
+  private func makePrivate(_ id: String) {
+    guard var app = self[id], !app.sources.contains(AppRecord.elsewhere) else { return }
+    app.used = app.sources.union([AppRecord.elsewhere])
+    save(app)
+  }
+
+  /// Takes the code the host has now. What the person allowed was for the code before it.
+  private func follow(_ parcel: Parcel, for id: String) {
+    guard self[id] != nil, var app = try? write(.init(code: parcel.code, note: "", checked: Checked(name: parcel.name, symbol: parcel.symbol, color: parcel.color)), to: id, request: "Changed on the phone that shares it") else { return }
+    app.used = app.sources
+    for permission in app.allowed { running[id]?.revoke(permission) }
+    (app.allowed, app.reminding, app.reminders) = ([], nil, nil)
+    save(app)
+    reminders?.sync(apps)
+    running[id]?.tint = app.tint
+    running[id]?.replace(code: parcel.code, now: true)
+  }
+
+  /// This phone's name for itself in an app. It's a different one in each, so apps can't compare.
+  private func me(_ id: String) -> String {
+    let phone = UserDefaults.standard.string(forKey: "phone") ?? UUID().uuidString
+    UserDefaults.standard.set(phone, forKey: "phone")
+    return SHA256.hash(data: Data((phone + id).utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
   }
 
   // MARK: By hand
@@ -457,7 +553,7 @@ import SwiftUI
     if record.pot != nil, record.fired != record.color { fire(&record); save(record) }
     let visit = UUID()
     visits[id] = visit
-    let app = MiniApp(code: code, state: state(id), tint: record.tint, allowed: record.allowed, connectors: connectors, arrangement: record.arrangement ?? .init(), save: { [weak self] state, glance in
+    let app = MiniApp(code: code, state: state(id), tint: record.tint, me: me(id), allowed: record.allowed, connectors: connectors, arrangement: record.arrangement ?? .init(), save: { [weak self] state, glance in
       // Something the app was still loading when it closed can finish later, but not over a newer visit's data.
       guard let self, self[id] != nil, visits[id] == visit else { return }
       if let state { try? Data(state.utf8).write(to: folder(id).appending(path: "state.json"), options: .atomic) }
@@ -473,6 +569,7 @@ import SwiftUI
       return self[id]?.reminding == nil && !list.isEmpty
     }, reminding: { [weak self] yes in Task { await self?.remind(yes, for: id) } }, neighbor: { [weak self] in $0 == id ? nil : self?.neighbor($0) })
     running[id] = app
+    gather(id)
     return app
   }
 
@@ -508,12 +605,15 @@ import SwiftUI
   }
 
   /// Closing drops the app's temporary `ui`, timers and engine, like quitting any other app.
-  func close(_ id: String) { running.removeValue(forKey: id)?.close() }
+  func close(_ id: String) {
+    rooms.removeValue(forKey: id)?.close()
+    running.removeValue(forKey: id)?.close()
+  }
 
   /// Works out every app's line again. "3 of 8 glasses" is wrong the next morning, even if nobody has opened the app.
   func refresh() async {
     for app in apps {
-      guard let code = code(app.id, app.current), let new = await Self.glance(code, state(app.id)) else { continue }
+      guard let code = code(app.id, app.current), let new = await Self.glance(code, state(app.id), me(app.id)) else { continue }
       guard var now = self[app.id], now.current == app.current else { continue }
       if now.glance != new.line { now.glance = new.line; save(now) }
       if running[app.id] == nil { note(new.reminders, for: app.id) }
@@ -521,8 +621,8 @@ import SwiftUI
     reminders?.sync(apps)
   }
 
-  @concurrent private nonisolated static func glance(_ code: String, _ state: String?) async -> Glance? {
-    try? Engine(code: code, host: Host()).glance(state: state)
+  @concurrent private nonisolated static func glance(_ code: String, _ state: String?, _ me: String) async -> Glance? {
+    try? Engine(code: code, host: Host(me: me)).glance(state: state)
   }
 
   func delete(_ id: String) {
@@ -535,6 +635,7 @@ import SwiftUI
       running[app.id]?.revoke(permission)
       save(app)
     }
+    rooms.removeValue(forKey: id)?.close(over: true)
     running[id] = nil
     apps.removeAll { $0.id == id }
     reminders?.sync(apps)
@@ -546,7 +647,7 @@ import SwiftUI
   private func folder(_ id: String) -> URL { root.appending(path: id) }
   private func order(_ id: String) -> URL { folder(id).appending(path: "request.json") }
 
-  private func save(_ app: AppRecord) {
+  func save(_ app: AppRecord) {
     if let i = apps.firstIndex(where: { $0.id == app.id }) { apps[i] = app } else { apps.insert(app, at: 0) }
     store(app)
   }

@@ -30,6 +30,11 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         # Files only shows a blank preview of a .wheel file without this. It's read where it is, and never written to.
         LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: So you can use an app together with people near you.
+        NSBonjourServices: [_wheelai._tcp]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.tobygodat.wheel
+            CFBundleURLSchemes: [wheelai]
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.tobygodat.wheel.app
             UTTypeDescription: wheel.ai app

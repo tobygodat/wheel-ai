@@ -60,16 +60,11 @@ struct LibraryView: View {
     .sheet(isPresented: $connecting) { ConnectView() }
     .sheet(item: $editingIcon) { IconSheet(id: $0.id) }
     .sheet(item: $placing) { HomeScreenSheet(app: $0) }
-    .sheet(item: Binding { if case .parcel(let parcel) = router.arrival { Arrived(parcel: parcel) } else { nil } } set: { if $0 == nil { router.arrival = nil } }) { ArrivalSheet(parcel: $0.parcel) }
-    .alert("Couldn't open that", isPresented: Binding { if case .problem = router.arrival { true } else { false } } set: { if !$0 { router.arrival = nil } }) {} message: {
-      if case .problem(let words) = router.arrival { Text(words) }
-    }
+    .modifier(Arrivals())
     .confirmationDialog("Delete \(deleting?.name ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, titleVisibility: .visible, presenting: deleting) { app in
       Button("Delete App and Data", role: .destructive) { withAnimation { library.delete(app.id) } }
     } message: { _ in Text("Everything saved in it goes too. A Home Screen icon has to be removed separately.") }
   }
-
-  private struct Arrived: Identifiable { let parcel: Parcel; var id: String { parcel.code } }
 
   private enum Tile: Identifiable {
     case job(Library.Job), app(AppRecord)

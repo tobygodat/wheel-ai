@@ -31,7 +31,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
 | `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
 | `Wheel/Library` | Stores each app's code versions separately from its data, and lets one app read another's |
-| `Wheel/Sharing` | Sends an app to another phone, and takes one in |
+| `Wheel/Sharing` | Sends an app to another phone, and keeps the phones that use one together in step |
 | `Wheel/Reminders` | Sends the notifications apps ask for, on time and with the apps closed |
 | `Wheel/HomeScreen` | Lets Shortcuts open an app directly, which is how icons work |
 
@@ -109,6 +109,16 @@ While it makes the new app, the agent doesn't see what's in the others. It gets 
 
 ![The Share page of a trivia scoreboard, and the same app arriving on another phone with a button to add it](assets/sending.png)
 
+**Use it together** shows a code. Someone else points their camera at it, and then both phones have the same app with the same data: a bill to split, a scoreboard, a shopping list. What one person does shows up for the others straight away. Nothing goes through a server. The phones find each other over Wi-Fi, or directly when there is none, and only a phone that has seen the code can connect.
+
+![An invitation to use a voting app together, one person's votes, another's on a second phone, and the winner drawn from a tie](assets/together.png)
+
+- The phone that shares it has to have the app open. Until then the others can carry on, and what they did is put together the next time.
+- If two people change different things at once, both count. If they change the same thing, only one of the two does: the one that reaches the sharing phone last.
+- Only the phone that shares it can have the app changed. The others get the new version by themselves, and it has to ask them for its permissions again.
+- If the app has read from a service your agent isn't allowed to look at, the others' agents don't see its data either.
+- Stop at any time. Everyone keeps the app with what's in it. Someone who didn't have it open at that moment isn't told, and can choose Leave and Keep a Copy under Share.
+
 ## Build
 
 ```sh
@@ -131,6 +141,7 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - Apps don't run in the background, so nothing updates until you open one.
 - Apps can't use photos, the camera or location yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen. It starts again when you come back, even if wheel.ai quit in between. If wheel.ai quits three times while making the same app, it stops and asks you.
+- Using an app together only works between phones that are near each other or on the same Wi-Fi.
 - Games have no parts to arrange, so they get Icons and Pottery. A page counts as one part.
 - A page that uses a code library needs a connection the first time, while the app is being made.
 
