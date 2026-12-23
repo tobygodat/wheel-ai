@@ -14,16 +14,41 @@ import SwiftUI
     let isNew: Bool
     /// The error this change is meant to fix, kept so a second try mentions it too.
     let problem: Problem?
+    let began = Date.now
+    /// How this usually goes, for saying how long is left.
+    fileprivate(set) var pace = Pace()
     var progress = Maker.Progress()
     var error: String?
     /// A service to connect before trying again.
     var needs: String?
-    @ObservationIgnored var task: Task<Void, Never>?
+    /// The parts it should end up with: from the sketch, or from the code before the change.
+    fileprivate(set) var plan: [String] = []
+    fileprivate(set) var sketch: Sketch?
+    /// What the person did while they waited. It goes with the app once there is one.
+    fileprivate(set) var bench = Bench()
+    /// True once their hands are on something. The finished app then waits to be opened instead of taking over.
+    var touched = false
+    /// The clay on this app's wheel.
+    @ObservationIgnored fileprivate(set) lazy var potter = Potter()
+    fileprivate(set) var finished = false
+    /// False if it stopped to ask the person something. Then its time says nothing about the next one.
+    fileprivate var steady = true
+    fileprivate var read: String?
+    @ObservationIgnored fileprivate(set) var task: Task<Void, Never>?
     init(id: String, request: String, isNew: Bool, problem: Problem? = nil) { self.id = id; self.request = request; self.isNew = isNew; self.problem = problem }
+  }
+
+  struct Bench {
+    var arrangement: Arrangement?
+    var pot: Pot?
+    var icon: Data?
+    /// Changes asked for along the way, made as soon as this one is done.
+    var asks: [String] = []
   }
 
   @ObservationIgnored private var running: [String: MiniApp] = [:]
   @ObservationIgnored private var visits: [String: UUID] = [:]
+  @ObservationIgnored private var pictures: [String: UIImage] = [:]
   @ObservationIgnored private let root: URL
   @ObservationIgnored private let connectors: Connectors?
   private let log = Logger(subsystem: "com.tobygodat.wheel", category: "library")
@@ -49,13 +74,26 @@ import SwiftUI
 
   func change(_ id: String, _ request: String, problem: Problem? = nil, with agent: any Agent) {
     guard let app = self[id] else { return }
-    let job = Maker.Job(request: request, code: code(id, app.current), state: state(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8))
-    start(Job(id: id, request: request, isNew: false, problem: problem), job, agent)
+    let job = Job(id: id, request: request, isNew: false, problem: problem), code = code(id, app.current)
+    job.plan = Reader.parts(in: Substring(code ?? ""))
+    start(job, Maker.Job(request: request, code: code, state: state(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: app.arrangement?.brief), agent)
   }
 
   func retry(_ job: Job, with agent: any Agent) {
-    if job.isNew { start(Job(id: job.id, request: job.request, isNew: true), Maker.Job(request: job.request), agent) }
-    else { change(job.id, job.request, problem: job.problem, with: agent) }
+    if job.isNew {
+      let again = Job(id: job.id, request: job.request, isNew: true)
+      (again.bench, again.sketch, again.plan, again.touched) = (job.bench, job.sketch, job.plan, job.touched)
+      again.potter = job.potter
+      start(again, Maker.Job(request: job.request), agent)
+    } else {
+      change(job.id, job.request, problem: job.problem, with: agent)
+      jobs[job.id]?.bench.asks = job.bench.asks
+    }
+  }
+
+  /// Asks for a change, or keeps it for later if this app is still being worked on.
+  func ask(_ id: String, _ request: String, with agent: any Agent) {
+    if let job = jobs[id], job.error == nil { job.bench.asks.append(request) } else { change(id, request, with: agent) }
   }
 
   func cancel(_ id: String) { jobs.removeValue(forKey: id)?.task?.cancel() }
@@ -63,6 +101,8 @@ import SwiftUI
   private func start(_ job: Job, _ work: Maker.Job, _ agent: any Agent) {
     cancel(job.id)
     jobs[job.id] = job
+    let pace = "\(agent.company).\(job.isNew ? "new" : "change")"
+    job.pace = Pace(pace)
     // iOS allows about half a minute after the person leaves. It quits the app if this isn't given back in time.
     var time = UIBackgroundTaskIdentifier.invalid
     let giveBack: @MainActor @Sendable () -> Void = { UIApplication.shared.endBackgroundTask(time); time = .invalid }
@@ -74,10 +114,13 @@ import SwiftUI
         let maker = Maker(agent: agent, connectors: (connectors?.all ?? []).filter { !$0.signedOut }) { [connectors] service, tool, arguments in
           try await connectors?.look(service, tool, arguments, for: agent.company) ?? ""
         }
-        let made = try await maker.make(work) { progress in await MainActor.run { job.progress = progress } }
+        let made = try await maker.make(work) { progress in await self.follow(job, progress) }
         guard !Task.isCancelled else { return }
+        if job.steady { Pace.record(seconds: Date.now.timeIntervalSince(job.began), letters: job.progress.letters, pace) }
         try add(made, to: job.id, request: job.request)
+        job.finished = true
         jobs[job.id] = nil
+        if !job.bench.asks.isEmpty { change(job.id, job.bench.asks.joined(separator: "\n"), with: agent) }
       } catch is CancellationError {
       } catch {
         log.error("Making \(job.id) failed: \(error.localizedDescription)")
@@ -87,16 +130,37 @@ import SwiftUI
     }
   }
 
+  private func follow(_ job: Job, _ progress: Maker.Progress) {
+    job.progress = progress
+    if progress.looking { job.steady = false }
+    guard job.isNew, let code = progress.sketch, job.read != code else { return }
+    job.read = code
+    Task {
+      guard let sketch = await Sketch.read(code) else { return }
+      job.sketch = sketch
+      job.plan = sketch.parts
+    }
+  }
+
   func add(_ made: Maker.Made, to id: String, request: String) throws {
     var app = self[id] ?? AppRecord(id: id, name: "", symbol: "", color: "")
     let version = AppRecord.Version(id: (app.versions.map(\.id).max() ?? 0) + 1, request: request, note: made.note, date: .now, from: app.current)
     app.versions.append(version)
     app.current = version.id
+    let (code, resets) = Arrangement.resets(in: made.code), bench = jobs[id]?.isNew == true ? jobs[id]?.bench : nil
+    if var arrangement = bench?.arrangement {
+      // The sketch may have said something slightly different.
+      arrangement.name?.was = made.checked.name
+      arrangement.color?.was = made.checked.color
+      app.arrangement = arrangement
+    }
+    app.arrangement?.forget(resets)
     dress(&app, in: made.checked)
     try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
-    try Data(made.code.utf8).write(to: folder(id).appending(path: "v\(app.current).js"), options: .atomic)
+    try Data(code.utf8).write(to: folder(id).appending(path: "v\(app.current).js"), options: .atomic)
+    if let pot = bench?.pot, let icon = bench?.icon { app.pot = pot; app.fired = app.color; hang(icon, for: id) }
     save(app)
-    running[id]?.replace(code: made.code)
+    if let app = self[id], let open = running[id] { open.tint = app.tint; open.wear(app.arrangement ?? .init()); open.replace(code: code) }
     if running[id] == nil { Task { await refresh() } }
   }
 
@@ -105,23 +169,75 @@ import SwiftUI
     app.current = version
     dress(&app, in: await Checker.check(code: code, state: nil))
     save(app)
+    running[id]?.tint = app.tint
     running[id]?.replace(code: code)
   }
 
   private func dress(_ app: inout AppRecord, in checked: Checked) {
-    if !checked.name.isEmpty { app.name = checked.name }
+    if !checked.name.isEmpty { app.name = app.arrangement?.name?.over(checked.name) ?? checked.name }
     app.symbol = UIImage(systemName: checked.symbol) == nil ? "app.dashed" : checked.symbol
-    app.color = Palette.names[checked.color] == nil ? "gray" : checked.color
+    let color = Palette.names[checked.color] == nil ? "gray" : checked.color
+    app.color = app.arrangement?.color?.over(color) ?? color
+  }
+
+  // MARK: By hand
+
+  /// Saves what the person arranged, for an app or for one that's still being made.
+  func keep(_ new: Arrangement, for id: String) {
+    if let job = jobs[id], job.isNew {
+      job.bench.arrangement = new
+      if let pot = job.bench.pot { job.bench.icon = Kiln.shared?.icon(pot, color: new.color?.now) }
+    }
+    guard var app = self[id] else { return }
+    app.name = Arrangement.moved(app.name, from: app.arrangement?.name, to: new.name)
+    app.color = Arrangement.moved(app.color, from: app.arrangement?.color, to: new.color)
+    app.arrangement = new == Arrangement() ? nil : new
+    fire(&app)
+    save(app)
+    running[id]?.tint = app.tint
+    running[id]?.wear(new)
+  }
+
+  /// Makes a thrown pot the app's icon. Nil goes back to its symbol.
+  func fire(_ pot: Pot?, for id: String) {
+    if let job = jobs[id], job.isNew { job.bench.pot = pot; job.bench.icon = pot.flatMap { Kiln.shared?.icon($0, color: job.bench.arrangement?.color?.now) } }
+    guard var app = self[id] else { return }
+    app.pot = pot
+    app.fired = nil
+    fire(&app)
+    save(app)
+  }
+
+  /// Paints the icon again if the app's color has changed. iOS doesn't let apps draw with Metal in the
+  /// background, so if that's where this happens, it waits until the app is next opened.
+  private func fire(_ app: inout AppRecord) {
+    guard let pot = app.pot, app.fired != app.color, UIApplication.shared.applicationState != .background,
+          let icon = Kiln.shared?.icon(pot, color: app.color) else { return }
+    app.fired = app.color
+    hang(icon, for: app.id)
+  }
+
+  private func hang(_ icon: Data, for id: String) {
+    pictures[id] = nil
+    try? icon.write(to: folder(id).appending(path: "icon.png"), options: .atomic)
+  }
+
+  /// The picture of an app's pot, if it has one.
+  func picture(of app: AppRecord) -> UIImage? {
+    guard app.pot != nil else { return nil }
+    if pictures[app.id] == nil { pictures[app.id] = (try? Data(contentsOf: folder(app.id).appending(path: "icon.png"))).flatMap(UIImage.init) }
+    return pictures[app.id]
   }
 
   // MARK: Running
 
   func open(_ id: String) -> MiniApp? {
     if let app = running[id] { return app }
-    guard let record = self[id], let code = code(id, record.current) else { return nil }
+    guard var record = self[id], let code = code(id, record.current) else { return nil }
+    if record.pot != nil, record.fired != record.color { fire(&record); save(record) }
     let visit = UUID()
     visits[id] = visit
-    let app = MiniApp(code: code, state: state(id), tint: record.tint, allowed: record.allowed, connectors: connectors, save: { [weak self] state, glance in
+    let app = MiniApp(code: code, state: state(id), tint: record.tint, allowed: record.allowed, connectors: connectors, arrangement: record.arrangement ?? .init(), save: { [weak self] state, glance in
       // Something the app was still loading when it closed can finish later, but not over a newer visit's data.
       guard let self, self[id] != nil, visits[id] == visit else { return }
       if let state { try? Data(state.utf8).write(to: folder(id).appending(path: "state.json"), options: .atomic) }
@@ -130,7 +246,7 @@ import SwiftUI
       guard let self, var app = self[id] else { return }
       app.allowed.insert(permission)
       save(app)
-    })
+    }, keep: { [weak self] in self?.keep($0, for: id) })
     running[id] = app
     return app
   }

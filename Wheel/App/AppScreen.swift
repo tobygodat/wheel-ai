@@ -15,21 +15,28 @@ struct AppScreen: View {
   @State private var news: String?
   @State private var failed = false
 
-  enum Sheet: Identifiable { case change, versions, permissions, place, connect; var id: Self { self } }
+  /// The new app being watched. If the person is busy with it when it's done, it stays until they open it.
+  @State private var watched: Library.Job?
+
+  enum Sheet: Identifiable { case change, versions, permissions, place, connect, clay; var id: Self { self } }
 
   var body: some View {
     let job = library.jobs[id], record = library[id]
+    let making = watched.flatMap { record == nil && job != nil || record != nil && $0.touched ? $0 : nil }
     Group {
-      if let app, record != nil {
-        if let problem = app.problem { broken(app, problem, job) } else if let tree = app.tree { running(app, tree) }
-      } else if let job { Making(job: job, retry: retry, connect: connect, leave: { router.showLibrary() }) }
+      if let making {
+        Making(job: making, ready: record != nil, open: { withAnimation(.smooth) { watched = nil; app = library.open(id) } }, retry: retry, connect: connect,
+               ask: { ask($0) }, leave: { router.showLibrary() })
+      } else if let app, let record {
+        if let problem = app.problem { broken(app, problem, job) } else if let tree = app.tree { running(app, tree, record) }
+      } else if record != nil || job != nil { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
       else { ContentUnavailableView("This app was deleted", systemImage: "trash", description: Text("Its Home Screen icon can go too.")).toolbarLibrary(router) }
     }
-    .environment(\.hostButton, record.map { AnyView(hostButton($0, job)) })
     .onAppear { app = library.open(id) }
+    .onChange(of: job.map(ObjectIdentifier.init), initial: true) { if let job, job.isNew { watched = job } }
     .onDisappear { library.close(id) }
     .onChange(of: phase) { if phase == .active { app?.wake() } }
-    .onChange(of: record?.current) { withAnimation(.smooth) { app = library.open(id) } }
+    .onChange(of: record?.current) { if making == nil { withAnimation(.smooth) { watched = nil; app = library.open(id) } } }
     .onChange(of: record?.versions.last) { old, new in if old != nil, let note = new?.note, !note.isEmpty { withAnimation(.snappy) { news = note } } }
     .overlay(alignment: .bottom) {
       if let news {
@@ -48,6 +55,7 @@ struct AppScreen: View {
       case .permissions: if let record { PermissionsView(app: record) }
       case .place: if let record { HomeScreenSheet(app: record) }
       case .connect: ConnectView()
+      case .clay: if let record { ClaySheet(app: record) }
       }
     }
     .alert(job?.needs.flatMap(connectors.name).map { "This needs \($0)" } ?? "That change didn't work", isPresented: $failed) {
@@ -66,11 +74,21 @@ struct AppScreen: View {
     }
   }
 
-  private func running(_ app: MiniApp, _ tree: Node) -> some View {
-    Group { if tree.kind == "Tabs" { TabsView(node: tree) } else { StackView(root: tree, stack: "root") } }
-      .environment(app).tint(app.tint)
+  private func running(_ app: MiniApp, _ tree: Node, _ record: AppRecord) -> some View {
+    VStack(spacing: 0) {
+      Group { if tree.kind == "Tabs" { TabsView(node: tree) } else { StackView(root: tree, stack: "root") } }
+        .environment(app).tint(app.tint)
+        .environment(\.hostButton, app.arranging ? nil : AnyView(hostButton(record, library.jobs[id])))
+        .environment(\.hostAction, AnyView(Button("Done") { withAnimation(.smooth) { app.arranging = false } }.fontWeight(.semibold)))
+      if app.arranging {
+        ArrangePanel(app: app, name: record.name, symbol: record.symbol, color: record.color, original: Arrangement.moved(record.color, from: record.arrangement?.color, to: nil),
+                     picture: library.picture(of: record), makeIcon: { sheet = .clay }, ask: { ask($0) })
+          .background { Color(uiColor: .secondarySystemGroupedBackground).ignoresSafeArea(edges: .bottom) }
+          .transition(.move(edge: .bottom))
+      }
+    }
       // Neither a game's drags nor pulling down to refresh should swipe the app away.
-      .interactiveDismissDisabled(tree.contains { $0.kind == "Canvas" || $0.handles("refresh") })
+      .interactiveDismissDisabled(app.arranging || tree.contains { $0.kind == "Canvas" || $0.handles("refresh") })
       // `initial`, because an app can ask something the moment it opens.
       .onChange(of: app.question?.id, initial: true) { if let question = app.question { Task { await Overlay.ask(question, in: app) } } }
       .onChange(of: app.sharing, initial: true) { if let text = app.sharing { app.sharing = nil; Task { await Overlay.share(text) } } }
@@ -80,7 +98,7 @@ struct AppScreen: View {
     NavigationStack {
       ContentUnavailableView {
         Label(job == nil ? "This app hit a problem" : "Fixing it", systemImage: "exclamationmark.triangle")
-      } description: { Text(job?.progress.words ?? problem.localizedDescription) } actions: {
+      } description: { Text(job?.words ?? problem.localizedDescription) } actions: {
         if job == nil {
           Button("Ask Agent to Fix It") { change("Fix that error.", problem: problem) }.buttonStyle(.borderedProminent)
           Button("Start Again") { app.restart() }
@@ -93,10 +111,11 @@ struct AppScreen: View {
   private func hostButton(_ record: AppRecord, _ job: Library.Job?) -> some View {
     Menu {
       if let job {
-        Section("Changing: \(job.progress.words)") { Button("Stop", systemImage: "stop") { library.cancel(id) } }
+        Section("Changing: \(job.words)") { Button("Stop", systemImage: "stop") { library.cancel(id) } }
       } else {
         Button("Change This App", systemImage: "square.and.pencil") { sheet = connection.agent == nil ? .connect : .change }
       }
+      Button("Arrange", systemImage: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }.disabled(app?.tree == nil || app?.problem != nil)
       Button("Versions", systemImage: "clock.arrow.circlepath") { sheet = .versions }
       if !record.allowed.isEmpty { Button("Permissions", systemImage: "hand.raised") { sheet = .permissions } }
       Button("Add to Home Screen", systemImage: "plus.app") { sheet = .place }
@@ -110,6 +129,12 @@ struct AppScreen: View {
   private func change(_ request: String, problem: Problem? = nil) {
     guard let agent = connection.agent else { sheet = .connect; return }
     library.change(id, request, problem: problem, with: agent)
+  }
+
+  /// A change to one part, asked for while arranging.
+  private func ask(_ request: String) {
+    guard let agent = connection.agent else { sheet = .connect; return }
+    library.ask(id, request, with: agent)
   }
 
   private func retry() {
@@ -126,37 +151,6 @@ private extension View {
 
 nonisolated extension Node {
   func contains(_ test: (Node) -> Bool) -> Bool { test(self) || kids.contains { $0.contains(test) } }
-}
-
-/// A new app taking shape. You can leave; it carries on.
-private struct Making: View {
-  let job: Library.Job
-  let retry: () -> Void
-  let connect: (String) -> Void
-  let leave: () -> Void
-  @Environment(Library.self) private var library
-  @Environment(Connectors.self) private var connectors
-
-  var body: some View {
-    let service = job.needs.flatMap { id in connectors.name(id).map { (id: id, name: $0) } }
-    NavigationStack {
-      VStack(spacing: 0) {
-        Spacer()
-        Vessel(seed: job.id, lines: job.progress.lines, still: job.error != nil).frame(width: 240, height: 240).accessibilityHidden(true)
-        Text(job.error == nil ? job.progress.words : service.map { "This needs \($0.name)" } ?? "That didn't work").font(.title3.weight(.medium)).monospacedDigit().contentTransition(.numericText()).padding(.top, 28)
-        Text(job.error ?? job.request).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(5).padding(.top, 6)
-        if job.error != nil { Button(service.map { "Connect \($0.name)" } ?? "Try Again") { if let service { connect(service.id) } else { retry() } }.buttonStyle(.borderedProminent).tint(.primary).foregroundStyle(Color(uiColor: .systemBackground)).padding(.top, 24) }
-        Spacer(); Spacer()
-      }
-      .padding(.horizontal, 40).frame(maxWidth: .infinity)
-      .background(Color(uiColor: .systemGroupedBackground))
-      .animation(.smooth, value: job.progress)
-      .toolbar {
-        ToolbarItem(placement: .topBarLeading) { Button("All Apps", systemImage: "chevron.down", action: leave) }
-        ToolbarItem(placement: .topBarTrailing) { Button(job.error == nil ? "Stop" : "Remove") { leave(); library.cancel(job.id) } }
-      }
-    }.tint(.primary)
-  }
 }
 
 /// Alerts and share sheets for a mini app. UIKit shows these over whatever is in front, including

@@ -12,7 +12,16 @@ import SwiftUI
   /// What the app is asking right now. Anything else it asks waits its turn.
   private(set) var question: Question?
   var sharing: String?
-  let tint: Color
+  var tint: Color
+
+  /// What the person set by hand, on top of what the code draws.
+  private(set) var arrangement: Arrangement
+  /// While this is on, the screens hold still and their parts can be picked, moved and restyled.
+  var arranging = false { didSet { if arranging != oldValue { picked = nil; dress() } } }
+  /// The part picked while arranging.
+  var picked: String?
+  /// A sketch stands in for an app that is still being written.
+  let isSketch: Bool
 
   struct Question: Identifiable {
     let id = UUID()
@@ -29,6 +38,8 @@ import SwiftUI
   }
 
   @ObservationIgnored private var engine: Engine?
+  /// The screens as the code drew them.
+  @ObservationIgnored private var drawn: Commit?
   @ObservationIgnored private var state: String?
   @ObservationIgnored private var waiting: [Question] = []
   @ObservationIgnored private var timers: [Int: Task<Void, Never>] = [:]
@@ -41,11 +52,14 @@ import SwiftUI
   @ObservationIgnored private let save: (_ state: String?, _ glance: String?) -> Void
   @ObservationIgnored private let allow: (String) -> Void
   @ObservationIgnored private let failed: (Problem) -> Void
+  @ObservationIgnored private let keep: (Arrangement) -> Void
 
-  init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil,
-       save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in }, failed: @escaping (Problem) -> Void = { _ in }) {
+  init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false,
+       save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in }, failed: @escaping (Problem) -> Void = { _ in },
+       keep: @escaping (Arrangement) -> Void = { _ in }) {
     self.code = code; self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
-    self.save = save; self.allow = allow; self.failed = failed
+    self.save = save; self.allow = allow; self.failed = failed; self.keep = keep
+    self.arrangement = arrangement; self.isSketch = isSketch; arranging = isSketch
     load()
   }
 
@@ -109,6 +123,13 @@ import SwiftUI
     perform(animated: false) { [paths] in try $0.navigate(paths.values.flatMap { $0 }) }
   }
 
+  /// Opens the screen behind a link on top of the stack it's in.
+  func open(_ link: Node) {
+    let stack = tree?.kind == "Tabs" ? tree?.kids.first { link.id.hasPrefix($0.id) }?.id ?? "root" : "root"
+    picked = nil
+    setPath((paths[stack] ?? []) + [link.id], in: stack)
+  }
+
   func answer(_ asked: Question, yes: Bool) {
     guard question?.id == asked.id else { return }
     question = nil
@@ -138,12 +159,12 @@ import SwiftUI
   }
 
   private func apply(_ commit: Commit) {
-    if tree != commit.tree { tree = commit.tree }
+    drawn = commit
     if commit.screens.keys.contains(where: { screens[$0] == nil }) {
       // Something is opening over a text field. iOS would bring that field's keyboard back once it closes.
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
-    if screens != commit.screens { screens = commit.screens }
+    dress()
     // A screen can vanish under the person, for example when they delete the item it shows.
     for (stack, path) in paths {
       let alive = Array(path.prefix { commit.screens[$0] != nil })
@@ -151,6 +172,42 @@ import SwiftUI
     }
     if let new = commit.state { state = new }
     if commit.state != nil || commit.glance != nil { save(commit.state, commit.glance) }
+  }
+
+  /// Puts what the person set by hand on top of what the code drew.
+  private func dress() {
+    guard let drawn else { return }
+    if !isSketch {
+      let settled = ([drawn.tree] + drawn.screens.values).reduce(arrangement) { $0.settled(on: $1) }
+      if settled != arrangement { arrangement = settled; keep(settled) }
+    }
+    let tree = arrangement.applied(to: drawn.tree, arranging: arranging), screens = drawn.screens.mapValues { arrangement.applied(to: $0, arranging: arranging) }
+    if self.tree != tree { self.tree = tree }
+    if self.screens != screens { self.screens = screens }
+  }
+
+  func arrange(_ change: (inout Arrangement) -> Void) {
+    var new = arrangement
+    change(&new)
+    guard new != arrangement else { return }
+    wear(new)
+    keep(new)
+  }
+
+  func wear(_ new: Arrangement) {
+    guard new != arrangement else { return }
+    arrangement = new
+    dress()
+  }
+
+  /// Gives a part a new title. An empty one brings back what the code says.
+  func rename(_ part: Node, _ title: String) {
+    guard let name = part.string("part"), let shown = part.string("text"), title != shown else { return }
+    arrange {
+      $0.parts[name, default: .init()].title = Arrangement.swap($0.parts[name]?.title, shown: shown, to: title)
+      // What the finished app will say there isn't known yet.
+      if isSketch { $0.parts[name]?.title?.was = nil }
+    }
   }
 
   private func stop(_ error: Error) {

@@ -48,7 +48,7 @@ struct MakerTests {
 }
 
 struct LibraryTests {
-  let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+  let root = URL.temporaryDirectory.appending(path: "My Apps \(UUID().uuidString)")
   func made(_ code: String) async -> Maker.Made { Maker.Made(code: code, note: "", checked: await Checker.check(code: code, state: nil)) }
 
   @Test func versionsKeepTheDataAndReload() async throws {

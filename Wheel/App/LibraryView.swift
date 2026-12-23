@@ -83,11 +83,12 @@ private struct AgentLabel: LabelStyle {
 private struct AppCard: View {
   let app: AppRecord
   let changing: Bool
+  @Environment(Library.self) private var library
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack {
-        IconArt(symbol: app.symbol, tint: app.tint).frame(width: 36, height: 36).clipShape(.rect(cornerRadius: 9, style: .continuous))
+        IconArt(symbol: app.symbol, tint: app.tint, picture: library.picture(of: app)).frame(width: 36, height: 36).clipShape(.rect(cornerRadius: 9, style: .continuous))
         Spacer()
         if changing { ProgressView().controlSize(.small) }
       }
@@ -111,7 +112,7 @@ private struct JobCard: View {
     VStack(alignment: .leading, spacing: 4) {
       Vessel(seed: job.id, lines: job.progress.lines, still: job.error != nil).frame(width: 48, height: 48)
       Spacer(minLength: 0)
-      Text(job.error == nil ? job.progress.words : job.needs == nil ? "Didn't work" : "Needs connecting").font(.headline).monospacedDigit()
+      Text(job.error == nil ? job.words : job.needs == nil ? "Didn't work" : "Needs connecting").font(.headline).lineLimit(2)
       Text(job.request).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
     }.modifier(Card())
   }

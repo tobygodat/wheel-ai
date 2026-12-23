@@ -51,9 +51,9 @@ nonisolated enum JSON: Codable, Hashable, Sendable {
 nonisolated struct Node: Decodable, Equatable, Identifiable, Sendable {
   let id: String
   let kind: String
-  let props: [String: JSON]
-  let kids: [Node]
-  let slots: [String: [Node]]
+  var props: [String: JSON]
+  var kids: [Node]
+  var slots: [String: [Node]]
   let on: [String]
 
   subscript(_ name: String) -> JSON? { props[name] }
