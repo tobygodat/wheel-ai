@@ -77,7 +77,7 @@ struct LibraryView: View {
     .modifier(Arrivals())
     .confirmationDialog("Delete \(deleting?.name ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, titleVisibility: .visible, presenting: deleting) { app in
       Button("Delete App and Data", role: .destructive) { withAnimation { library.delete(app.id) } }
-    } message: { _ in Text("Everything saved in it goes too. A Home Screen icon has to be removed separately.") }
+    } message: { app in Text((app.place?.isHost == true ? "It's also deleted from iCloud, for everyone you share it with. They keep a copy. " : "") + "Everything saved in it goes too. A Home Screen icon has to be removed separately.") }
   }
 
   private enum Tile: Identifiable {

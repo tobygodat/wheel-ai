@@ -38,6 +38,8 @@ import SwiftUI
     /// Set when wheel.ai is the one asking.
     var decide: ((Bool) -> Void)?
     var isTrouble = false
+    /// Something that happened to it on another phone. That has to reach them, whatever happens to the app in the meantime.
+    var isWord = false
   }
 
   struct Wish {
@@ -88,7 +90,8 @@ import SwiftUI
   /// What it has already said went wrong on its own, so it doesn't keep saying it.
   @ObservationIgnored private var told: Set<String> = []
   @ObservationIgnored private var lastFall = Date.distantPast
-  @ObservationIgnored private var falls = 0
+  /// How many times its script took too long and was left behind.
+  @ObservationIgnored private(set) var falls = 0
   @ObservationIgnored private let keep: (Arrangement) -> Void
   /// Takes the new list of reminders and says whether to ask the person about them.
   @ObservationIgnored private let remind: ([Reminder]) -> Bool
@@ -170,7 +173,10 @@ import SwiftUI
   }
 
   /// Data from another phone, in the shape this app's code has for it.
-  func data(_ text: String) -> String? { try? engine?.data(state: text) }
+  func data(_ text: String) -> String? {
+    guard let engine else { return nil }
+    do { return try engine.data(state: text) } catch { if engine.isStuck { startOver(after: error) }; return nil }
+  }
 
   /// Starts on data from another phone, for when the code here can't start on what this one has.
   func start(on theirs: String) {
@@ -213,6 +219,18 @@ import SwiftUI
   func wake() { perform(animated: false) { try $0.redraw() } }
 
   func close() {
+    isClosed = true
+    stopAll()
+    // They left before they could read these.
+    if let later { words.forEach { later($0.title, $0.message) } }
+    waiting.removeAll(where: \.isWord)
+    if question?.isWord == true { question = nil }
+  }
+  private var words: [Question] { ([question] + waiting).compactMap { $0 }.filter(\.isWord) }
+  /// It can still get new data and new code after that, while the last of it goes out. It just doesn't do anything by itself.
+  @ObservationIgnored private var isClosed = false
+
+  private func stopAll() {
     pages.values.forEach { $0.close() }
     // Whatever a page was asking has to hear something.
     let unanswered = ([question] + waiting).compactMap { $0?.wish }.filter(\.isPage)
@@ -227,10 +245,9 @@ import SwiftUI
   }
 
   private func load() {
-    close()
+    stopAll()
     let unanswered = ([question] + waiting).compactMap { $0?.wish }
-    waiting = []
-    question = nil
+    (question, waiting) = (words.first, Array(words.dropFirst()))
     faults = []
     problem = nil
     told = []
@@ -438,6 +455,11 @@ import SwiftUI
   /// Something wheel.ai has to say about this app.
   func tell(_ title: String, _ message: String) { ask(Question(title: title, message: message, action: "")) }
 
+  /// Tells them what came from another phone. If they aren't looking, that waits until they are.
+  func pass(_ title: String, _ message: String) { if let later { later(title, message) } else { ask(Question(title: title, message: message, action: "", isWord: true)) } }
+  /// Takes what there is to say once nobody is looking at the app any more.
+  @ObservationIgnored var later: ((_ title: String, _ message: String) -> Void)?
+
   /// Puts what the person set by hand on top of what the code drew.
   private func dress() {
     guard let drawn else { return }
@@ -515,6 +537,7 @@ import SwiftUI
   }
 
   private func startTimer(_ id: Int, _ seconds: Double, _ repeats: Bool) {
+    guard !isClosed else { return }
     timers[id] = Task { [weak self] in
       repeat {
         try? await Task.sleep(for: .seconds(seconds))

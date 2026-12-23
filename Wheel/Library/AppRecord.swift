@@ -55,10 +55,16 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var flaws: [String]?
   /// Set if one of the person's agents made it somewhere else and sent it here.
   var origin: Origin?
-  /// Set while it's used together with other phones.
+  /// Set while it's used together with other phones nearby.
   var seat: Seat?
+  /// Set while it's shared through iCloud. It's never both.
+  var place: Place?
+  var isTogether: Bool { seat != nil || place != nil }
+  /// What there was to say about it while nobody was looking. It's said when it's next opened.
+  var unsaid: [Word]?
+  struct Word: Codable, Hashable { var title: String, message: String }
   /// True for an app that another phone shares. Only that phone changes its code.
-  var isGuest: Bool { seat?.isHost == false }
+  var isGuest: Bool { seat?.isHost == false || place?.isHost == false }
 
   /// What the person set by hand. `name` and `color` above already include it.
   var arrangement: Arrangement?
@@ -71,7 +77,7 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var icon: IconChoice { chosenIcon ?? (pot == nil ? .original : .pot) }
 
   // Everything added since build 1 is optional, because the apps already on a phone don't have it.
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, flaws, seat, origin, allowed = "allowedSites" }
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, flaws, seat, origin, place, unsaid, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {
