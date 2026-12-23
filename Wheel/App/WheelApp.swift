@@ -39,13 +39,20 @@ enum Shared {
   /// Something that came from another phone.
   var arrival: Arrival?
   enum Arrival: Identifiable {
-    case parcel(Parcel), problem(String)
-    var id: String { switch self { case .parcel(let parcel): "parcel" + parcel.code; case .problem(let words): words } }
+    case parcel(Parcel), invite(Invite), problem(String)
+    var id: String { switch self { case .parcel(let parcel): "parcel" + parcel.code; case .invite(let invite): invite.seat.room; case .problem(let words): words } }
   }
 
-  /// Opens a file someone sent. That's either where they keep it, or a copy iOS puts in wheel.ai's inbox, which nothing else empties.
+  /// Opens an invite, or a file someone sent. That's either where they keep it, or a copy iOS puts in wheel.ai's inbox, which
+  /// nothing else empties.
   func receive(_ url: URL) {
-    guard url.isFileURL else { return }
+    guard url.isFileURL else {
+      guard let invite = Invite(url) else { return }
+      // They may have it already, open or not.
+      if let app = Shared.library.apps.first(where: { $0.seat?.room == invite.seat.room }) { if direct != app.id, opened?.id != app.id { showLibrary(); opened = .init(id: app.id) } }
+      else { show(.invite(invite)) }
+      return
+    }
     let isTheirs = url.startAccessingSecurityScopedResource()
     defer { if isTheirs { url.stopAccessingSecurityScopedResource() } }
     let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0

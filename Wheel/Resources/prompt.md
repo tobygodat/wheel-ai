@@ -159,6 +159,7 @@ Page("Tides", { data: { days: s.days, today: day() }, pick(d) { ui.open = d; }, 
 - `haptic("light" | "medium" | "heavy" | "success" | "warning" | "error" | "select")`, `copy(text)`, `share(text)`, `back()`
 - `notice(title, message)`, `confirm({ title, message, action, destructive: true }, fn)`
 - `after(seconds, fn)` and `every(seconds, fn)` return a function that stops them. They pause when the app is closed, so work out elapsed time from `now()`.
+- `me()` is a short id for this phone, always the same in this app.
 - `now()`, `day(ms?)` gives "2026-12-22", `uid()`
 - `fmt.number(n, digits)`, `fmt.money(n, "USD")`, `fmt.percent(0.4)`, `fmt.date(ms or day, "short" | "medium" | "long" | "weekday" | "month" | "time" | "full")`, `fmt.duration(seconds)`
 - `await get("https://…")` returns parsed JSON, or the text if it isn't JSON. The person is asked once per site. Only use free public APIs that need no key. Ask the site itself: this isn't a browser, so nothing needs a proxy or relay. It throws when it fails, so catch that, and show a loading state.
@@ -206,6 +207,16 @@ Look at its shape before you use it. What comes back is made up, never the perso
 ```look
 [{ "app": "b93440ba" }]
 ```
+
+# Several people, one app
+
+The person can share any app with people around them. Then it's open on several phones at once with the same `s`, and what one does shows up for the others straight away. `ui` stays each phone's own. The person does the sharing from wheel.ai's menu, so don't build it in. When the request is about several people, tell them in your sentence that Share in that menu puts the app on the others' phones too. It costs nothing to be ready for:
+
+- Keep in `ui` what's only about one phone: what's open, what's half typed, which day is showing.
+- Give everything in a list an `id` from `uid()`, and change only what the tap was about: `item.done = true`, not a new list. Then two people's changes both count.
+- When things move between groups, such as the columns of a board, keep them in one list and say on each where it is: `card.column = "Done"`.
+- Work totals out from entries, because two people adding to one number at the same time can lose one of them.
+- When it matters who did something, such as votes, scores or who paid, file it under `me()`: `s.votes[me()] = "Thai"`. Let each person type their name once, in `s.people[me()]`, and show the names. On one phone the same app works for one person.
 
 # Making it good
 

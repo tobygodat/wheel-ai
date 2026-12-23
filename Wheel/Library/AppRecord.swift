@@ -26,6 +26,9 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var used: Set<String>?
   var sources: Set<String> { (used ?? []).union(allowed.compactMap(Self.source)) }
 
+  /// Stands for a service that another phone got some of its data from, and that the agent there isn't allowed to look at.
+  static let elsewhere = "elsewhere"
+
   /// The service or app a permission is for. A site's name always has a dot in it, and the others never do.
   static func source(_ permission: String) -> String? {
     let id = String(permission.prefix { $0 != "/" })
@@ -40,6 +43,11 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var reminders: [Reminder]?
   var reminding: Bool?
 
+  /// Set while it's used together with other phones.
+  var seat: Seat?
+  /// True for an app that another phone shares. Only that phone changes its code.
+  var isGuest: Bool { seat?.isHost == false }
+
   /// What the person set by hand. `name` and `color` above already include it.
   var arrangement: Arrangement?
   /// The pot thrown for its icon, and the color that picture was fired in.
@@ -51,7 +59,7 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var icon: IconChoice { chosenIcon ?? (pot == nil ? .original : .pot) }
 
   // Everything added since build 1 is optional, because the apps already on a phone don't have it.
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, allowed = "allowedSites" }
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, seat, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {

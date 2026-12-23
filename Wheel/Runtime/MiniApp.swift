@@ -56,6 +56,17 @@ import SwiftUI
   /// The screens as the code drew them.
   @ObservationIgnored private var drawn: Commit?
   @ObservationIgnored private(set) var state: String?
+  /// Called whenever it has drawn, for as long as other phones use it too.
+  @ObservationIgnored var changed: (() -> Void)?
+  @ObservationIgnored var isShared = false
+  /// It's shared by another phone, and only that one can have it changed.
+  @ObservationIgnored var isGuest = false
+  /// This phone's own name in this app, as `me()` gives it.
+  @ObservationIgnored let me: String
+  /// The data it last started on, and what it had made of that by the time it was first drawn.
+  @ObservationIgnored private(set) var loaded: (from: String?, to: String?)
+  /// True if the code couldn't even start on the data it has.
+  @ObservationIgnored private(set) var isLost = false
   @ObservationIgnored private var waiting: [Question] = []
   @ObservationIgnored private var timers: [Int: Task<Void, Never>] = [:]
   @ObservationIgnored private var allowed: Set<String>
@@ -77,11 +88,11 @@ import SwiftUI
   /// Another app on this phone, by its id.
   @ObservationIgnored private let neighbor: (String) -> Neighbor?
 
-  init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false, posing: Engine? = nil,
+  init(code: String, state: String?, tint: Color, me: String = "me", allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false, posing: Engine? = nil,
        save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in },
        keep: @escaping (Arrangement) -> Void = { _ in }, remind: @escaping ([Reminder]) -> Bool = { _ in false }, reminding: @escaping (Bool) -> Void = { _ in },
        neighbor: @escaping (String) -> Neighbor? = { _ in nil }) {
-    self.code = code; source = Source(code); self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
+    self.code = code; source = Source(code); self.state = state; self.tint = tint; self.me = me; self.allowed = allowed; self.connectors = connectors
     self.save = save; self.allow = allow; self.keep = keep; self.remind = remind; self.reminding = reminding; self.neighbor = neighbor
     self.arrangement = arrangement; self.isSketch = isSketch; isPosing = posing != nil; arranging = isSketch
     if let posing { engine = posing; theme = Theme(try? posing.info()["theme"]) } else { load() }
@@ -131,6 +142,37 @@ import SwiftUI
     Task { if self.next == next, !offered, !isBusy { replace(code: next) } }
   }
 
+  // MARK: Several phones
+
+  /// Works in what another phone did since `base`. False if this app can't show the result. Then it stays as it was.
+  func merge(_ theirs: String, since base: String, winning: Bool) -> Bool {
+    guard problem == nil, let engine else { return false }
+    do {
+      let commit = try engine.merge(theirs, since: base, winning: winning)
+      withAnimation(.snappy) { apply(commit) }
+      return commit.problem == nil
+    } catch {
+      if engine.isStuck { startOver(after: error) }
+      return false
+    }
+  }
+
+  /// Data from another phone, in the shape this app's code has for it.
+  func data(_ text: String) -> String? { try? engine?.data(state: text) }
+
+  /// Starts on data from another phone, for when the code here can't start on what this one has.
+  func start(on theirs: String) {
+    let mine = state
+    state = theirs
+    load()
+    if isLost { state = mine } else { save(state, nil) }
+  }
+
+  func mix(_ first: String, _ second: String, since base: String) -> String? { try? engine?.mix(first, second, since: base) }
+
+  /// The end of a question about letting it see something.
+  private var audience: String { isShared ? " Everyone using this app with you can see what it saves." : "" }
+
   func restart() { paths = [:]; replace(code: next ?? code, now: true) }
 
   /// Shows what its engine has just drawn, with every screen that's open where it belongs.
@@ -173,11 +215,14 @@ import SwiftUI
     told = []
     loading = 0
     engine = nil
+    isLost = true
     do {
       let engine = try Engine(code: code, host: host())
       self.engine = engine
       theme = Theme(try engine.info()["theme"])
-      apply(try engine.start(state: state))
+      let first = try engine.start(state: state)
+      (loaded, isLost) = ((state, first.state ?? state), false)
+      apply(first)
     } catch { stop(error) }
   }
 
@@ -289,14 +334,20 @@ import SwiftUI
     if problem == nil { trouble(error as? Problem ?? Problem(message: error.localizedDescription)) }
   }
 
-  /// Says that something went wrong and offers to have it fixed. The app stays as it is.
+  /// Says that something went wrong and offers to have it fixed. The app stays as it is. A guest can't have it fixed, so
+  /// the second time it's offered a way out: what fails may be closing the sheet it's in.
   private func trouble(_ problem: Problem, undone: Bool = false) {
-    guard !isPosing, !isSketch, undone || told.insert(problem.message).inserted, question?.isTrouble != true, !waiting.contains(where: \.isTrouble) else { return }
+    let isNew = told.insert(problem.message).inserted
+    guard !isPosing, !isSketch, undone || isNew, question?.isTrouble != true, !waiting.contains(where: \.isTrouble) else { return }
     // The fix waits for them to be done here, and being done here may be what fails.
     if undone, next != nil, !offered { Task { replace(code: next ?? code, now: true) }; return }
     Haptic.play("error")
-    ask(Question(title: undone ? "That didn't work" : "Something went wrong", message: undone ? "Everything is the way it was before." : "What you've saved is still there.",
-                 action: "Ask Agent to Fix It", decide: { [weak self] in if $0 { self?.fixing = problem } }, isTrouble: true))
+    let title = undone ? "That didn't work" : "Something went wrong", message = undone ? "Everything is the way it was before." : "What you've saved is still there."
+    if isGuest {
+      ask(Question(title: title, message: message + " Only the phone that shares this app can have it fixed.", action: isNew ? "" : "Start Again", decide: isNew ? nil : { [weak self] in if $0 { self?.restart() } }, isTrouble: true))
+    } else {
+      ask(Question(title: title, message: message, action: "Ask Agent to Fix It", decide: { [weak self] in if $0 { self?.fixing = problem } }, isTrouble: true))
+    }
   }
 
   private func apply(_ commit: Commit) {
@@ -315,6 +366,7 @@ import SwiftUI
     if commit.state != nil || commit.glance != nil { save(commit.state, commit.glance) }
     if let list = commit.reminders, remind(list) { askToRemind(list) }
     if next != nil { catchUp() }
+    changed?()
   }
 
   /// Once, when there is first something to remind them of, with that as the example.
@@ -377,6 +429,7 @@ import SwiftUI
   private func host() -> Host {
     // These arrive on the engine's thread while the main thread waits for it, so each one hops over.
     Host(
+      me: me,
       // The script keeps what went wrong until it next draws.
       fail: { [weak self] _ in Task { @MainActor in self?.perform { try $0.redraw() } } },
       haptic: { kind in Task { @MainActor in Haptic.play(kind) } },
@@ -462,7 +515,7 @@ import SwiftUI
     guard allowed.contains(permission) else {
       let sites = allowed.filter { $0.contains(".") }.sorted()
       let warning = sites.isEmpty ? "" : " It also loads from \(sites.formatted()), so it could send that there."
-      return ask(Question(title: "Let this app read \(app.name)?", message: "It sees everything you've saved in \(app.name), but can't change it.\(warning)", action: "Allow",
+      return ask(Question(title: "Let this app read \(app.name)?", message: "It sees everything you've saved in \(app.name), but can't change it.\(warning)\(audience)", action: "Allow",
                           wish: Wish(permission: permission, callback: callback) { [weak self] in self?.read(id, callback) }))
     }
     Task {
@@ -483,7 +536,7 @@ import SwiftUI
     let permission = tool.reads ? id : "\(id)/\(name)"
     if !tool.reads && !tappedJustNow { return reply(callback, false, "\(service) can only be changed right after a tap.") }
     if allowed.contains(permission) { return run(tool, on: id, arguments, callback) }
-    let (title, message) = if tool.reads { ("Let this app read your \(service)?", "It can't change anything there unless you allow that too.") }
+    let (title, message) = if tool.reads { ("Let this app read your \(service)?", "It can't change anything there unless you allow that too.\(audience)") }
       else if tool.unlabelled == true { ("Let this app use “\(tool.title)” in \(service)?", "\(service) doesn't say whether this can change anything. The app can use it again whenever you tap something that needs it.") }
       else { ("Let this app change things in \(service)?", "It wants to use “\(tool.title)”. It can do that again whenever you tap something that needs it.") }
     ask(Question(title: title, message: message,

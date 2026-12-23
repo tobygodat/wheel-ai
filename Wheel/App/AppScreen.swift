@@ -50,6 +50,10 @@ struct AppScreen: View {
       let note = new.note.isEmpty && app?.offered == true ? "It looks a little better now." : new.note
       if !note.isEmpty { withAnimation(.smooth) { news = note } }
     }
+    .onChange(of: library.rooms[id]?.here) { old, new in
+      guard let old, let new, let seat = record?.seat, new > old || new == 1 && !seat.isHost else { return }
+      withAnimation(.smooth) { news = new == 1 ? "The others aren't around now. What you do goes through when they are." : "\(new) phones have this open now." }
+    }
     .overlay { if let opening { Opening(still: opening) { app?.isDrawn != false } done: { self.opening = nil }.id(opening.id) } }
     .overlay {
       if let shot {
@@ -125,7 +129,7 @@ struct AppScreen: View {
         Label(job == nil ? "This app hit a problem" : "Fixing it", systemImage: "exclamationmark.triangle")
       } description: { Text(job?.words ?? problem.localizedDescription) } actions: {
         if job == nil {
-          Button("Ask Agent to Fix It") { change("Fix that error.", problem: problem) }.buttonStyle(.borderedProminent)
+          if library[id]?.isGuest != true { Button("Ask Agent to Fix It") { change("Fix that error.", problem: problem) }.buttonStyle(.borderedProminent) }
           Button("Start Again") { app.restart() }
         } else { ProgressView() }
       }
@@ -135,12 +139,16 @@ struct AppScreen: View {
   private func menu(_ record: AppRecord, _ job: Library.Job?) -> [EdgeMenu.Item] {
     // The next change doesn't wait for touch-ups to the last one.
     var items = app?.offered == true ? [EdgeMenu.Item(title: "Show touch-ups", symbol: "paintbrush") { app?.accept() }] : []
-    items += [job?.isExtra != false ? EdgeMenu.Item(title: "Change this app", symbol: "square.and.pencil", atOnce: true, action: wonder)
-              : .init(title: "Stop changing it", symbol: "stop") { library.cancel(id) }]
+    // Its code comes from the phone that shares it.
+    let isMine = !record.isGuest
+    if isMine { items += [job?.isExtra != false ? EdgeMenu.Item(title: "Change this app", symbol: "square.and.pencil", atOnce: true, action: wonder)
+              : .init(title: "Stop changing it", symbol: "stop") { library.cancel(id) }] }
     if app?.problem == nil { items.append(.init(title: "Arrange", symbol: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }) }
-    items += [.init(title: "App icon", symbol: "app.badge.checkmark") { sheet = .icon }, .init(title: "Versions", symbol: "clock.arrow.circlepath") { sheet = .versions }]
+    items.append(.init(title: "App icon", symbol: "app.badge.checkmark") { sheet = .icon })
+    if isMine { items.append(.init(title: "Versions", symbol: "clock.arrow.circlepath") { sheet = .versions }) }
     if !record.allowed.isEmpty || record.reminding != nil { items.append(.init(title: "Permissions", symbol: "hand.raised") { sheet = .permissions }) }
-    items += [.init(title: "Share", symbol: "square.and.arrow.up") { sheet = .share }, .init(title: "Add to Home Screen", symbol: "plus.app") { sheet = .place }, .init(title: "All apps", symbol: "square.grid.2x2", away: true) { router.showLibrary() }]
+    items += [record.seat == nil ? .init(title: "Share", symbol: "square.and.arrow.up") { sheet = .share } : .init(title: "Used together", symbol: "person.2") { sheet = .share },
+              .init(title: "Add to Home Screen", symbol: "plus.app") { sheet = .place }, .init(title: "All apps", symbol: "square.grid.2x2", away: true) { router.showLibrary() }]
     return items
   }
 
@@ -158,6 +166,7 @@ struct AppScreen: View {
 
   /// A change to one part, asked for while arranging.
   private func ask(_ request: String) {
+    if library[id]?.isGuest == true { app?.tell("Only the phone that shares it can change it", "You can still move things around here."); return }
     guard let agent = connection.agent else { sheet = .connect; return }
     library.ask(id, request, with: agent)
   }

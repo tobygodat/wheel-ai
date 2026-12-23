@@ -15,7 +15,7 @@
   ];
   const ALIASES = { onTap: "tap", onPress: "tap", action: "tap", onChange: "change", onSubmit: "submit", onDelete: "remove", onClose: "close", label: "text", title: "text", icon: "symbol" };
 
-  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [], views = [], reminded = null, drawn = null, fault = null;
+  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [], views = [], reminded = null, drawn = null, fault = null, moving = null;
 
   const isNode = (x) => x !== null && typeof x === "object" && x.__node === true;
 
@@ -83,11 +83,54 @@
 
   function load(text) {
     if (!def) throw new Error("The code never called app({...})");
-    const old = text ? JSON.parse(text) : null;
     saved = text || "";
+    state = bring(text);
+  }
+  // The data in `text` the way this code has it.
+  function bring(text) {
     const fresh = JSON.parse(JSON.stringify(def.state ?? {}));
-    state = old ? { ...fresh, ...old } : fresh;
-    if (old && def.migrate) state = def.migrate(state) ?? state;
+    if (!text) return fresh;
+    const data = { ...fresh, ...JSON.parse(text) };
+    if (!def.migrate) return data;
+    const first = Math.max(0, ...[...text.matchAll(/"m(\d{1,9})"/g)].map(([, n]) => Number(n) + 1)), again = JSON.stringify(data);
+    const move = (x) => { moving = first; return def.migrate(x) ?? x; };
+    try {
+      const next = move(data), given = new Set(Array.from({ length: moving - first }, (_, i) => "m" + (first + i)));
+      return given.size ? settled(next, anywhere(() => move(JSON.parse(again))), given) : next;
+    } finally { moving = null; }
+  }
+  // Runs `fn` as if it were always the same moment, on nobody's phone in particular. Nothing if that doesn't work.
+  function anywhere(fn) {
+    const { Date, me } = g, { random } = Math, at = 17e11;
+    g.Date = new Proxy(Date, { construct: (_, args) => new Date(...(args.length ? args : [at])), apply: () => String(new Date(at)), get: (_, k) => (k === "now" ? () => at : Date[k]) });
+    g.me = () => "me"; Math.random = () => 0.5;
+    try { return fn(); } catch { return null; } finally { g.Date = Date; g.me = me; Math.random = random; }
+  }
+  // Phones that use an app together each move the data to its new shape for themselves. So the ids that were given out
+  // meanwhile are made from what the things are: the same thing gets the same one everywhere, and another thing another one.
+  // What they are is read from `twin`, which was moved the same way without the time and the phone in it.
+  function settled(data, twin, given) {
+    const found = new Map(), alike = new Map(), names = new Map(), times = new Map(), shape = (x) => JSON.stringify(Object.keys(x).sort());
+    const look = (x) => {
+      if (!plain(x)) return;
+      if (!Array.isArray(x) && given.has(x.id) && !found.has(x.id)) { found.set(x.id, x); alike.set(shape(x), (alike.get(shape(x)) ?? 0) + 1); }
+      Object.values(x).forEach(look);
+    };
+    look(twin); look(data);
+    for (const [id, x] of found) {
+      // The one thing that all the rest was put in is the same one, whatever it's called by now.
+      const isWhole = alike.get(shape(x)) === 1 && Object.values(x).some(plain);
+      const what = digest(isWhole ? shape(x) : JSON.stringify(Object.keys(x).sort().filter((k) => !plain(x[k]) && !given.has(x[k])).map((k) => [k, x[k]]))), n = times.get(what) ?? 0;
+      times.set(what, n + 1);
+      names.set(id, "w" + what + (n ? "-" + n : ""));
+    }
+    const name = (x) => typeof x === "string" ? names.get(x) ?? x : !plain(x) ? x : Array.isArray(x) ? x.map(name) : Object.fromEntries(Object.entries(x).map(([k, v]) => [names.get(k) ?? k, name(v)]));
+    return name(data);
+  }
+  function digest(text) {
+    let a = 5381, b = 52711;
+    for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); a = Math.imul(a, 33) ^ c; b = (Math.imul(b, 31) + c) | 0; }
+    return (a >>> 0).toString(36) + (b >>> 0).toString(36);
   }
 
   // MARK: Going back
@@ -118,6 +161,77 @@
   // Runs what a tap or a timer set off. If it breaks, the app goes back to how it was before that, and stays open.
   function run(fn, whole = true) {
     try { settle(fn()); return commit(); } catch (e) { return undo(e, whole); }
+  }
+
+  // MARK: Several phones
+
+  const named = (x) => plain(x) && !Array.isArray(x) && (typeof x.id === "string" || typeof x.id === "number");
+  // Makes `now` the same as `next`, and keeps as many of the things in it as it can, because a handler that is still waiting
+  // holds on to them. Something in a list is the same thing if it has the same id, wherever it is by then. One that was in
+  // two places is two things from here on, as it would be after opening the app again.
+  function fill(now, next, used = new Set()) {
+    const was = { ...now };
+    if (Array.isArray(now) && [...now, ...next].every(named)) {
+      const old = new Map(now.map((x) => [x.id, x]));
+      next.forEach((x, i) => { was[i] = old.get(x.id); old.delete(x.id); });
+    }
+    for (const k of Object.keys(now)) delete now[k];
+    if (Array.isArray(now)) now.length = next.length;
+    for (const k of Object.keys(next)) {
+      const same = plain(was[k]) && plain(next[k]) && Array.isArray(was[k]) === Array.isArray(next[k]) && !used.has(was[k]);
+      if (same) { used.add(was[k]); fill(was[k], next[k], used); }
+      now[k] = same ? was[k] : next[k];
+    }
+  }
+
+  const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : undefined);
+  const same = (a, b) => a === b || (plain(a) && plain(b) && Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length
+    && Object.keys(a).every((k) => Object.hasOwn(b, k) && same(a[k], b[k])));
+  // What two people did to `base`, together. Where they changed the same thing, `a` counts.
+  function blend(a, b, base) {
+    if (same(a, b) || same(a, base)) return b;
+    if (same(b, base) || !plain(a) || !plain(b) || Array.isArray(a) !== Array.isArray(b)) return a;
+    if (Array.isArray(a)) return blendLists(a, b, Array.isArray(base) ? base : []);
+    const was = plain(base) && !Array.isArray(base) ? base : {}, out = {};
+    for (const k of new Set([...Object.keys(b), ...Object.keys(a)])) {
+      const v = k === "__proto__" ? undefined : blend(own(a, k), own(b, k), own(was, k));
+      if (v !== undefined) out[k] = v;
+    }
+    return out;
+  }
+  function blendLists(a, b, base) {
+    const index = (list) => new Map(list.map((x) => [x.id, x]));
+    if ([...a, ...b, ...base].every(named)) {
+      const mine = index(a), theirs = index(b), was = index(base);
+      if (mine.size === a.length && theirs.size === b.length) {
+        // What either took out is gone. The order is `a`'s if it moved things, and `b`'s if not.
+        const stays = (id) => !was.has(id) || (mine.has(id) && theirs.has(id)), kept = (list) => list.map((x) => x.id).filter((id) => was.has(id) && stays(id));
+        const [first, second] = same(kept(a), kept(base)) ? [b, a] : [a, b];
+        const order = first.map((x) => x.id).filter(stays), placed = new Set(order);
+        second.forEach((x, i) => {
+          if (placed.has(x.id) || !stays(x.id)) return;
+          // Something new goes after whatever it was put after.
+          let j = i - 1;
+          while (j >= 0 && !placed.has(second[j].id)) j--;
+          order.splice(j < 0 ? 0 : order.indexOf(second[j].id) + 1, 0, x.id);
+          placed.add(x.id);
+        });
+        return order.map((id) => blend(mine.get(id) ?? theirs.get(id), theirs.get(id) ?? mine.get(id), was.get(id)));
+      }
+    }
+    // Places that stay where they are, such as the squares of a board. In a list where each thing is there once, one that
+    // has turned up somewhere else means the places don't.
+    const key = (x) => JSON.stringify(x), were = base.map(key), moved = (list) => list.some((x, i) => { const j = were.indexOf(key(x)); return j >= 0 && j !== i; });
+    if (a.length === b.length && a.length === base.length && !(new Set(were).size === were.length && (moved(a) || moved(b)))) return a.map((x, i) => blend(x, b[i], base[i]));
+    // Without ids, all there is to go by is what each put in and took out.
+    const count = (list) => list.reduce((all, k) => all.set(k, (all.get(k) ?? 0) + 1), new Map()), take = (all, k) => { const n = all.get(k) ?? 0; if (n) all.set(k, n - 1); return n > 0; };
+    const change = (list) => { const left = count(were), fresh = list.map((x, i) => [i, x]).filter(([, x]) => !take(left, key(x))); return { fresh, gone: [...left].flatMap(([k, n]) => Array(n).fill(k)) }; };
+    const mine = change(a), theirs = change(b), gone = count(mine.gone), out = b.filter((x) => !take(gone, key(x)));
+    // If both took out the same thing and put the same in for it, that's one change.
+    const both = count(theirs.gone), put = count(theirs.fresh.map(([, x]) => key(x)));
+    let shared = mine.gone.filter((k) => take(both, k)).length;
+    for (const [i, x] of mine.fresh) if (shared && take(put, key(x))) shared--; else out.splice(Math.min(i, out.length), 0, x);
+    return out;
   }
 
   const glance = () => (def.glance ? String(def.glance(state) ?? "") : null);
@@ -170,6 +284,8 @@
   }, (message) => reject(new Error(message))));
   g.get = (url) => wait((yes, no) => host.get(String(url), yes, no));
   g.tool = (connector, name, args) => wait((yes, no) => host.tool(String(connector), String(name), JSON.stringify(args ?? {}), yes, no));
+  const me = String(host.me ?? "me");
+  g.me = () => me;
   g.other = (id) => wait((yes, no) => host.other(String(id), yes, no));
   g.open = (url) => host.open(String(url));
   const stop = (id) => { delete timers[id]; host.cancel(id); };
@@ -184,7 +300,7 @@
   g.after = (seconds, fn) => timer(seconds, false, fn);
   Object.assign(g, common);
   // The rehearsal repeats the same taps many times, and the things they make need the same ids every time.
-  g.uid = () => nextId === null ? Math.random().toString(36).slice(2, 10) : "new" + nextId++;
+  g.uid = () => moving !== null ? "m" + moving++ : nextId === null ? Math.random().toString(36).slice(2, 10) : "new" + nextId++;
 
   // MARK: What Swift calls
 
@@ -193,13 +309,30 @@
       load(text);
       ui = { ...(def.ui ?? {}) };
       const first = commit();
-      if (def.appear) { settle(def.appear(state, ui)); reminded = null; return commit(); }
-      return first;
+      if (!def.appear) return first;
+      settle(def.appear(state, ui));
+      // The first drawing isn't shown, so whatever was new in it is still new.
+      reminded = null; saved = text || "";
+      return commit();
     },
     // Just the line for the library and the reminders, without opening the app.
     glance(text) { load(text); return JSON.stringify({ line: glance() ?? "", reminders: reminders() }); },
-    // The data as this code has it, for another app to read.
-    data(text) { load(text); return JSON.stringify(state); },
+    // Works in what another phone did since `base`.
+    merge(text, base, winning) {
+      const there = JSON.parse(text), here = JSON.parse(JSON.stringify(state)), was = JSON.parse(base);
+      const next = winning ? blend(there, here, was) : blend(here, there, was);
+      if (!plain(next) || Array.isArray(next)) throw new Error("That isn't this app's data");
+      fill(state, next);
+      try { return commit(); } catch (e) { return undo(e, true); }
+    },
+    mix: (first, second, base) => JSON.stringify(blend(JSON.parse(first), JSON.parse(second), JSON.parse(base))),
+    // Data as this code has it, for another app to read or from another phone. What's open stays as it is.
+    data(text) {
+      if (!def) throw new Error("The code never called app({...})");
+      const data = text ? JSON.parse(text) : {};
+      if (!plain(data) || Array.isArray(data)) throw new Error("That isn't this app's data");
+      return JSON.stringify(bring(text));
+    },
     // Made-up data for pictures of the app in use. The person's own app never sees it.
     sample() {
       if (!def?.sample) return null;

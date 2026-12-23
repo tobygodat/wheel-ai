@@ -4,6 +4,8 @@ import Synchronization
 
 /// What a mini app may ask the phone to do. Everything else is out of its reach.
 nonisolated struct Host: Sendable {
+  /// What `me()` gives: this phone's own name in this app.
+  var me = "me"
   var fail: @Sendable (Problem) -> Void = { _ in }
   var haptic: @Sendable (String) -> Void = { _ in }
   var copy: @Sendable (String) -> Void = { _ in }
@@ -65,6 +67,10 @@ nonisolated final class Engine: @unchecked Sendable {
   func glance(state: String?) throws -> Glance { try decode(text("glance", [state ?? NSNull()])) }
   /// This data the way the code has it once it's loaded, for another app to read.
   func data(state: String?) throws -> String { try text("data", [state ?? NSNull()]) }
+  /// Works in what another phone did since `base`. `winning` says whether its side counts where both changed the same thing.
+  func merge(_ state: String, since base: String, winning: Bool) throws -> Commit { try commit("merge", [state, base, winning]) }
+  /// Two sets of changes to the same data as one. The first counts where both changed the same thing.
+  func mix(_ first: String, _ second: String, since base: String) throws -> String { try text("mix", [first, second, base]) }
   func call(_ id: String, _ arg: JSON? = nil) throws -> Commit { try commit("call", arg.map { [id, $0.text] } ?? [id]) }
   func fire(_ timer: Int) throws -> Commit { try commit("fire", [timer]) }
   func navigate(_ ids: [String]) throws -> Commit { try commit("navigate", [JSON.array(ids.map(JSON.string)).text]) }
@@ -146,7 +152,7 @@ nonisolated final class Engine: @unchecked Sendable {
     let timer: @convention(block) (Int, Double, Bool) -> Void = { host.timer($0, $1, $2) }
     let cancel: @convention(block) (Int) -> Void = { host.cancel($0) }
     let object = JSValue(newObjectIn: context)!
-    let entries: [String: Any] = ["fail": fail, "haptic": haptic, "copy": copy, "share": share, "back": back, "ask": ask, "get": get, "tool": tool, "other": other, "open": open, "timer": timer, "cancel": cancel]
+    let entries: [String: Any] = ["fail": fail, "haptic": haptic, "copy": copy, "share": share, "back": back, "ask": ask, "get": get, "tool": tool, "other": other, "open": open, "timer": timer, "cancel": cancel, "me": host.me]
     for (name, block) in entries { object.setObject(block, forKeyedSubscript: name as NSString) }
     context.setObject(object, forKeyedSubscript: "__host" as NSString)
   }
