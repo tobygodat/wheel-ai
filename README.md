@@ -164,7 +164,7 @@ While it makes the new app, the agent doesn't see what's in the others. It gets 
 - Only people you invite can open it. The link alone isn't enough for anyone else. Everyone in it can see who else is.
 - You can remove someone. They keep a copy with what was in it, and get nothing new. Stop Sharing deletes it from iCloud, and everyone keeps a copy.
 - Everyone you invite can change what's in the app, so only invite people you know. If one of them breaks it, your phone puts back what it has the next time you open it.
-- It counts towards your iCloud storage. There is no wheel.ai server.
+- It counts towards your iCloud storage. None of it goes through a server of wheel.ai's.
 
 Either way:
 
