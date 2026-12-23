@@ -79,6 +79,8 @@ private final class Doors: NSObject, UIApplicationDelegate {
   /// Opens an invitation that came through iCloud.
   func receive(_ metadata: CKShare.Metadata) {
     guard let welcome = ICloud.welcome(metadata) else { return show(.problem("That invitation can't be opened.")) }
+    // They may be let in again, with the app still here from the last time.
+    if Shared.library.apps.contains(where: { $0.place?.zone == welcome.place.zone }) { Task { try? await Shared.library.join(welcome) } }
     receive(.welcome(welcome)) { $0.place?.zone == welcome.place.zone }
   }
 

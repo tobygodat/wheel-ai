@@ -23,6 +23,8 @@ import Foundation
     var told: String?, edition: Int?
     /// What it says there about whether it's private.
     var isPrivate: Bool?
+    /// What's there is no good, or for older code than the app it's with. So it has to go there again, whatever's in it.
+    var isOff: Bool?
   }
 
   /// What a room needs from the library.

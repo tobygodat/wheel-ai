@@ -41,7 +41,7 @@ import UIKit
 
   /// True if iCloud should have something from this phone that it doesn't, going by what the phone remembers.
   static func isBehind(_ memory: Room.Memory, state: String?, code: String, isHost: Bool, isPrivate: Bool) -> Bool {
-    memory.sent != nil || state != nil && state != memory.shared || isHost && memory.told != code || memory.tags?[.data] == nil || isPrivate && memory.isPrivate != true
+    memory.sent != nil || memory.isOff == true || state != nil && state != memory.shared || isHost && memory.told != code || memory.tags?[.data] == nil || isPrivate && memory.isPrivate != true
   }
 
   // MARK: Going round
@@ -72,7 +72,7 @@ import UIKit
 
   private func look() {
     guard let app else { return }
-    isBehind = Self.isBehind(memory, state: app.state, code: Room.mark(app.code), isHost: place.isHost, isPrivate: desk.isPrivate()) || isOff
+    isBehind = Self.isBehind(memory, state: app.state, code: Room.mark(app.code), isHost: place.isHost, isPrivate: desk.isPrivate())
     isCurrent = isCurrent && !isBehind
   }
 
@@ -90,7 +90,7 @@ import UIKit
   }
 
   private func run() async {
-    var clashes = 0, missing = 0
+    var clashes = 0, missing = 0, waits = 0
     while !Task.isCancelled {
       if let closing { look(); if !isBehind || closing.isOver { return finish() } }
       var pause: Double
@@ -98,7 +98,7 @@ import UIKit
         let moved = try await round()
         if moved { lastMove = .now }
         guard !Task.isCancelled, app != nil else { return }
-        (trouble, clashes, missing) = (nil, 0, 0)
+        (trouble, clashes, missing, waits) = (nil, 0, 0, 0)
         isCurrent = true
         let quiet = Date.now.timeIntervalSince(lastMove)
         pause = quiet < 60 ? 2.5 : quiet < 300 ? 6 : 15
@@ -119,13 +119,14 @@ import UIKit
           if missing > 2 { return desk.over() }
           pause = 2
         case CloudTrouble.away(let words, let seconds): (trouble, pause) = (words + " What you do here goes through later.", seconds)
-        case CloudTrouble.wait(let words, let seconds): (trouble, pause) = (words, seconds)
+        // It gets the same again each time, so it asks less and less often.
+        case CloudTrouble.wait(let words, let seconds): waits += 1; (trouble, pause) = (words, seconds < 15 ? seconds : min(120, seconds * Double(waits)))
         // Something iOS cut short.
         case is CancellationError: pause = 2
         default: (trouble, pause) = (error.localizedDescription, 15)
         }
         if pause >= 5 { closing?.isOver = true }
-        isCurrent = isCurrent && trouble == nil
+        isCurrent = false
       }
       look()
       if !isBehind || trouble != nil { hold?.end(); hold = nil }
@@ -157,8 +158,6 @@ import UIKit
       else if let read, read.edition > edition, !Source(read.parcel.code).isWeb { (parcel, edition) = read }
       tags[.app] = found.tag
     }
-    // An app that's closing has nowhere to put new code. It gets that when it's next opened.
-    if parcel != nil, closing != nil { throw Self.waiting }
     if news.gone.contains(.data) {
       tags[.data] = nil
       // Whatever was on its way isn't there either.
@@ -166,7 +165,7 @@ import UIKit
     }
     var isNew = false
     if let found = news.found[.data], found.tag != tags[.data] {
-      try hear(found.content, parcel: parcel, in: app)
+      try hear(found, parcel: parcel, in: app)
       tags[.data] = found.tag
       isNew = true
     } else if parcel != nil {
@@ -180,40 +179,52 @@ import UIKit
 
   /// Works in the data that's there. Anyone who was invited could have put anything there, so whatever the phone that
   /// shares the app can't read or show, it puts its own over. The others wait for that.
-  private func hear(_ data: Data, parcel: Parcel?, in app: MiniApp) throws {
+  private func hear(_ found: News.Found, parcel: Parcel?, in app: MiniApp) throws {
+    // It's the same one as before.
+    if found.tag == unfit { throw Self.hidden }
     var contents: Contents?
-    do { contents = try Contents(data) } catch { guard place.isHost else { throw error } }
-    let code = Room.mark(app.code), heard = contents?.heard[app.me] ?? 0
+    do { contents = try Contents(found.content) } catch { guard place.isHost else { throw error } }
+    let code = Room.mark(app.code), heard = contents?.heard[app.me] ?? 0, falls = app.falls
     var state = contents?.state
     if let parcel { guard contents?.code == Room.mark(parcel.code) else { throw Self.waiting } }
     else if let theirs = contents, theirs.code != code {
       // Someone who hasn't heard of the new code yet.
       guard place.isHost else { throw Self.waiting }
+      // Whether theirs fits can't be told by code that doesn't work here either.
+      guard app.problem == nil else { throw CloudTrouble.wait(nil, 15) }
       state = app.data(theirs.state)
     }
-    isOff = parcel == nil && contents?.code != code
     if contents?.isPrivate == true { desk.makePrivate() }
     copy.isFirst = true
     if let new = state {
       switch copy.hear(new, heard: heard, parcel: parcel, in: app, update: desk.update) {
       case .later: throw CloudTrouble.wait(nil, 15)
-      case .hidden:
-        guard place.isHost else { throw CloudTrouble.wait("This phone couldn't show the latest change.", 15) }
-        (state, isOff) = (nil, true)
+      case .hidden: state = nil
       case .done: break
       }
     }
+    if state == nil, contents != nil {
+      // It took too long. That can be the phone, so it gets a second try. The app needs a moment before that.
+      if app.falls != falls, slow != found.tag { slow = found.tag; throw CloudTrouble.wait(Self.words, 25) }
+      guard place.isHost else { unfit = found.tag; throw Self.hidden }
+      if !hasTold { app.tell("Someone's change didn't fit", "This app couldn't show it. Everyone is back to how it is on this phone.") }
+      hasTold = true
+    }
+    memory.isOff = state == nil || parcel == nil && contents?.code != code ? true : nil
     if state == nil, memory.sent != nil { (memory.shared, memory.sent) = (heard >= memory.number ? memory.sent : memory.shared, nil) }
     if let contents { memory.heard = contents.heard }
     memory.isPrivate = contents?.isPrivate
   }
-  /// What's there is no good, or for older code than the app it's with. So it has to go there again, whatever's in it.
-  @ObservationIgnored private var isOff = false
+  /// Data that took too long to show, and data that can't be shown.
+  @ObservationIgnored private var slow: Stamp?
+  @ObservationIgnored private var unfit: Stamp?
+  @ObservationIgnored private var hasTold = false
+  private static let words = "This phone couldn't show the latest change.", hidden = CloudTrouble.wait(words, 15)
   private static let waiting = CloudTrouble.wait("Waiting for the phone that shares this app.", 15)
 
   // MARK: Putting
 
-  private struct Outgoing { var pieces: [Place.Piece: Data], told: String?, edition: Int, isPrivate: Bool }
+  private struct Outgoing { var pieces: [Place.Piece: Data], told: String?, isPrivate: Bool }
 
   /// What iCloud should have and doesn't. The same goes again if it isn't known whether it arrived.
   private func outgoing() throws -> Outgoing? {
@@ -225,27 +236,33 @@ import UIKit
       (next.shared, next.sent, next.code) = (next.shared.flatMap(app.data), next.sent.flatMap(app.data), code)
       memory = next
     }
-    guard isOff || Self.isBehind(memory, state: state, code: code, isHost: place.isHost, isPrivate: isPrivate) else { return nil }
-    if memory.sent == nil { (memory.sent, memory.number) = (state, memory.number + 1) }
-    var heard = memory.heard
-    heard[app.me] = memory.number
-    var out = Outgoing(pieces: [.data: try Contents(state: memory.sent ?? state, code: code, heard: heard, isPrivate: isPrivate).packed()], told: memory.told, edition: memory.edition ?? 0, isPrivate: isPrivate)
+    guard Self.isBehind(memory, state: state, code: code, isHost: place.isHost, isPrivate: isPrivate) else { return nil }
+    let pack = { [memory] (state: String, number: Int) in try Contents(state: state, code: code, heard: memory.heard.merging([app.me: number]) { $1 }, isPrivate: isPrivate).packed() }
+    var new = (state: memory.sent ?? state, number: memory.sent == nil ? memory.number + 1 : memory.number), data = try? pack(new.state, new.number)
+    // There's too much in what's on its way. By now there may be less.
+    if data == nil, memory.sent != nil { new = (state, memory.number + 1) }
+    let content = try data ?? pack(new.state, new.number)
+    var out = Outgoing(pieces: [.data: content], told: memory.told, isPrivate: isPrivate)
     if place.isHost, memory.told != code {
       guard let parcel = desk.parcel() else { return nil }
-      (out.told, out.edition) = (code, out.edition + 1)
-      out.pieces[.app] = try place.seal(parcel, edition: out.edition)
+      let edition = (memory.edition ?? 0) + 1
+      out.told = code
+      out.pieces[.app] = try place.seal(parcel, edition: edition)
+      // It may get there without this phone ever hearing so. Then the next one can't have the same number.
+      memory.edition = edition
     }
+    (memory.sent, memory.number) = new
     return out
   }
 
   private func put(_ out: Outgoing) async throws {
     let me = app?.me, tags = try await cloud.put(out.pieces, over: memory.tags ?? [:], in: place)
     var next = memory
-    (next.shared, next.sent, next.told, next.edition, next.isPrivate) = (next.sent, nil, out.told, out.edition, out.isPrivate)
+    (next.shared, next.sent, next.told, next.isPrivate, next.isOff) = (next.sent, nil, out.told, out.isPrivate, nil)
     if let me { next.heard[me] = next.number }
     next.tags = (next.tags ?? [:]).merging(tags) { $1 }
     memory = next
-    (isReady, isOff) = (true, false)
+    isReady = true
   }
 
   // MARK: The end

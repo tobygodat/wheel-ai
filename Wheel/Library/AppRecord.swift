@@ -58,6 +58,8 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   /// Set while it's shared through iCloud. It's never both.
   var place: Place?
   var isTogether: Bool { seat != nil || place != nil }
+  /// True if the sharing ended while it was closed, until that has been said.
+  var isParted: Bool?
   /// True for an app that another phone shares. Only that phone changes its code.
   var isGuest: Bool { seat?.isHost == false || place?.isHost == false }
 
@@ -72,7 +74,7 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var icon: IconChoice { chosenIcon ?? (pot == nil ? .original : .pot) }
 
   // Everything added since build 1 is optional, because the apps already on a phone don't have it.
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, flaws, seat, place, allowed = "allowedSites" }
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, flaws, seat, place, isParted, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {

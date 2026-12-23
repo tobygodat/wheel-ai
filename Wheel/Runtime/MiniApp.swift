@@ -88,7 +88,8 @@ import SwiftUI
   /// What it has already said went wrong on its own, so it doesn't keep saying it.
   @ObservationIgnored private var told: Set<String> = []
   @ObservationIgnored private var lastFall = Date.distantPast
-  @ObservationIgnored private var falls = 0
+  /// How many times its script took too long and was left behind.
+  @ObservationIgnored private(set) var falls = 0
   @ObservationIgnored private let keep: (Arrangement) -> Void
   /// Takes the new list of reminders and says whether to ask the person about them.
   @ObservationIgnored private let remind: ([Reminder]) -> Bool
@@ -170,7 +171,10 @@ import SwiftUI
   }
 
   /// Data from another phone, in the shape this app's code has for it.
-  func data(_ text: String) -> String? { try? engine?.data(state: text) }
+  func data(_ text: String) -> String? {
+    guard let engine else { return nil }
+    do { return try engine.data(state: text) } catch { if engine.isStuck { startOver(after: error) }; return nil }
+  }
 
   /// Starts on data from another phone, for when the code here can't start on what this one has.
   func start(on theirs: String) {

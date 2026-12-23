@@ -160,22 +160,22 @@ nonisolated struct ICloud: Cloud {
       return try await with(place, missing: .gone) { database in
         var news = News(), since = start, isMore = true, strays: [CKRecord.ID] = []
         while isMore {
-          let part = try await database.recordZoneChanges(inZoneWith: zone(place), since: since)
+          let part = try await database.recordZoneChanges(inZoneWith: zone(place), since: since, desiredKeys: [Self.content])
           for (id, result) in part.modificationResultsByID {
             guard let piece = Place.Piece(rawValue: id.recordName) else {
               if id.recordName != CKRecordNameZoneWideShare { strays.append(id) }
               continue
             }
             let record = try result.get().record
-            news.found[piece] = .init(content: try Self.read(record), tag: Self.tag(record))
+            news.found[piece] = .init(content: try Self.read(record, piece), tag: Self.tag(record))
             news.gone.remove(piece)
           }
           for deleted in part.deletions { if let piece = Place.Piece(rawValue: deleted.recordID.recordName) { news.found[piece] = nil; news.gone.insert(piece) } }
           (since, isMore) = (part.changeToken, part.moreComing)
         }
         if start == nil { news.gone = Set([.app, .data]).subtracting(news.found.keys) }
-        // Anyone who was invited can put things there, and it's this person's storage.
-        if place.isHost, !strays.isEmpty { _ = try? await database.modifyRecords(saving: [], deleting: Array(strays.prefix(200)), atomically: false) }
+        // Anyone who was invited can put things there, and it's this person's storage. If that fails, all of it comes again.
+        if place.isHost { for start in stride(from: 0, to: strays.count, by: 200) { _ = try await database.modifyRecords(saving: [], deleting: Array(strays[start...].prefix(200)), atomically: false) } }
         news.token = try since.map { try NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
         return news
       }
@@ -253,11 +253,11 @@ nonisolated struct ICloud: Cloud {
 
   /// What's in one. Anyone who was invited could have put it there, so if there's no file, or one that's too big, that's
   /// the same as one with nothing in it, which nobody can read either.
-  private static func read(_ record: CKRecord) throws -> Data {
+  private static func read(_ record: CKRecord, _ piece: Place.Piece) throws -> Data {
     guard let asset = record[content] as? CKAsset else { return Data() }
     guard let file = asset.fileURL else { throw CloudTrouble.wait(nil, 5) }
     let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-    return size <= Place.limit ? try Data(contentsOf: file) : Data()
+    return size <= piece.limit ? try Data(contentsOf: file) : Data()
   }
 
   private static func tag(_ record: CKRecord) -> Stamp {

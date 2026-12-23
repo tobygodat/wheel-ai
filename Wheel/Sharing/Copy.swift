@@ -45,7 +45,14 @@ final class Copy {
     // Someone who has done nothing here takes the others' data as it is.
     let since = isLost || (isIdle && state != known) ? app.state : start == known ? nil : start.flatMap(app.data)
     guard app.problem == nil else { return .later }
-    guard take(state, heard: heard, since: since, in: app) else { return .hidden }
+    let falls = app.falls
+    if !take(state, heard: heard, since: since, in: app) {
+      // It may be that what was done here doesn't go with what they did. Theirs alone can still be fine, and counts for
+      // everyone. Not if it took too long, because then it would again.
+      guard app.problem == nil else { return .later }
+      guard app.falls == falls, let mine = app.state, mine != since, take(state, heard: heard, since: mine, in: app) else { return .hidden }
+      app.tell("Your last change didn't fit", "Someone else changed something at the same time, and the two don't go together. You see it as they have it now.")
+    }
     isFirst = false
     return .done
   }

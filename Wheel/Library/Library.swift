@@ -541,8 +541,14 @@ import SwiftUI
   func join(_ welcome: Welcome) async throws -> String {
     var place = welcome.place
     place.key = nil
-    if let mine = apps.first(where: { $0.place?.zone == place.zone }) { return mine.id }
+    if let mine = apps.first(where: { $0.place?.zone == place.zone }) {
+      // They may have been let out and in again, and this phone may not know about either.
+      if mine.isGuest { try await cloud.accept(welcome); boards[mine.id]?.wake() }
+      return mine.id
+    }
     place.account = try await cloud.account()
+    // They left it a while ago, and that hasn't gone through yet.
+    leaving.removeAll { $0.zone == place.zone }
     try await cloud.accept(welcome)
     let news = try await cloud.news(in: place, since: nil)
     guard let app = news.found[.app], let data = news.found[.data] else { throw Problem(message: "It isn't there yet. Whoever shares it has to open it once. Then try again.") }
@@ -578,9 +584,11 @@ import SwiftUI
       // The code on screen, which is the one the data goes with.
       if let app { parcel?.code = app.code }
       return parcel
-    }, update: { [weak self] in self?.follow($0, for: id) }, over: { [weak self] in
-      if record.place == nil { self?.unshare(id) } else { self?.separate(id) }
-      self?.running[id]?.tell("This isn't shared any more", "You keep the app, with what's in it now.")
+    }, update: { [weak self, weak app] in self?.follow($0, for: id, app) }, over: { [weak self] in
+      guard let self else { return }
+      if record.place == nil { unshare(id) } else { separate(id) }
+      // Nobody is looking while it closes. They hear it when they open it again.
+      if let app = running[id] { Self.part(app) } else if var app = self[id] { app.isParted = true; save(app) }
     }, isPrivate: { [weak self] in self?.isPrivate(id) == true }, makePrivate: { [weak self] in self?.makePrivate(id) })
     if let place = record.place { boards[id] = Board(place, app: app, desk: desk, cloud: cloud) }
     else if let seat = record.seat { rooms[id] = Room(seat, app: app, desk: desk) }
@@ -599,13 +607,17 @@ import SwiftUI
   }
 
   /// Takes the code the host has now. What the person allowed was for the code before it.
-  private func follow(_ parcel: Parcel, for id: String) {
+  private func follow(_ parcel: Parcel, for id: String, _ open: MiniApp?) {
     guard self[id] != nil, !Source(parcel.code).isWeb, let app = try? write(.init(code: parcel.code, note: "", checked: Checked(name: parcel.name, symbol: parcel.symbol, color: parcel.color)), to: id, request: "Changed on the phone that shares it") else { return }
     save(app)
     forget(id)
-    running[id]?.tint = app.tint
-    running[id]?.replace(code: parcel.code, now: true)
+    open?.tint = app.tint
+    open?.replace(code: parcel.code, now: true)
+    // It was on its way out already.
+    if running[id] !== open { open?.close() }
   }
+
+  private static func part(_ app: MiniApp) { app.tell("This isn't shared any more", "You keep the app, with what's in it now.") }
 
   /// This phone's name for itself in an app. It's a different one in each, so apps can't compare.
   private func me(_ id: String) -> String {
@@ -712,6 +724,7 @@ import SwiftUI
     })
     running[id] = app
     gather(id)
+    if record.isParted == true { record.isParted = nil; save(record); Self.part(app) }
     return app
   }
 

@@ -23,13 +23,15 @@ nonisolated struct Place: Codable, Hashable, Sendable {
   }
 
   /// The two things that are kept there. These names are what iCloud knows them by.
-  enum Piece: String, Codable, CodingKeyRepresentable, Sendable { case app, data }
+  enum Piece: String, Codable, CodingKeyRepresentable, Sendable {
+    case app, data
+    /// How big it can be. That's looked at before anything else is, because everyone who's invited can put things there.
+    /// Every phone works through all of the data with each change, so there can't be as much of that.
+    var limit: Int { self == .app ? 5_000_000 : 1_000_000 }
+  }
 
   // MARK: The app
 
-  /// How big either piece can be. The size is looked at before anything else is, because everyone who's invited can put
-  /// things there.
-  static let limit = 5_000_000
   /// What this wheel.ai writes and can read. The phone that shares an app decides on it for everyone: the others have to
   /// write what they read in `Sealed`, or say that they're too old. Anything in `Contents` that a phone doesn't know is lost
   /// when it writes, so a new field there needs a new format too.
@@ -43,17 +45,18 @@ nonisolated struct Place: Codable, Hashable, Sendable {
   func seal(_ parcel: Parcel, edition: Int) throws -> Data {
     guard let key else { throw Problem(message: "Only the phone that shares an app can change it.") }
     let parcel = try JSONEncoder().encode(parcel)
-    guard parcel.count <= Self.limit / 2 else { throw Problem(message: "This app is too big to share through iCloud.") }
+    guard parcel.count <= Piece.app.limit / 2 else { throw Problem(message: "This app is too big to share through iCloud.") }
     return try JSONEncoder().encode(Sealed(edition: edition, parcel: parcel, signature: Curve25519.Signing.PrivateKey(rawRepresentation: key).signature(for: Self.words(edition, parcel))))
   }
 
   /// Reads an app that was kept there. Throws unless it comes from the phone that shares it.
   func open(_ data: Data) throws -> (parcel: Parcel, edition: Int) {
-    if data.count <= Self.limit, let format = Format(data), format.format > Self.format { throw Self.newer }
-    guard data.count <= Self.limit, let sealed = try? JSONDecoder().decode(Sealed.self, from: data), let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes),
+    if data.count <= Piece.app.limit, let format = Format(data), format.format > Self.format { throw Self.newer }
+    guard data.count <= Piece.app.limit, let sealed = try? JSONDecoder().decode(Sealed.self, from: data), let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes),
           key.isValidSignature(sealed.signature, for: Self.words(sealed.edition, sealed.parcel)) else {
       throw Problem(message: "This app was changed by someone who doesn't share it. Ask whoever does to open it, and try again.")
     }
+    if let format = Format(sealed.parcel), format.format > Double(Parcel.latest) { throw Self.newer }
     return (try Parcel(sealed.parcel), sealed.edition)
   }
 
@@ -84,14 +87,16 @@ nonisolated struct Contents: Codable, Equatable, Sendable {
   init(state: String, code: String, heard: [String: Int] = [:], isPrivate: Bool = false) { (self.state, self.code, self.heard, self.isPrivate) = (state, code, heard, isPrivate) }
 
   init(_ data: Data) throws {
-    if data.count <= Place.limit, let format = Format(data), format.format > Place.format { throw Place.newer }
-    guard data.count <= Place.limit, let contents = try? JSONDecoder().decode(Contents.self, from: data) else { throw Problem(message: "What's in this app can't be read. The phone that shares it can put that right.") }
+    let limit = Place.Piece.data.limit
+    if data.count <= limit, let format = Format(data), format.format > Place.format { throw Place.newer }
+    // iCloud lets 100 people into one, and a phone's name has 8 letters.
+    guard data.count <= limit, let contents = try? JSONDecoder().decode(Contents.self, from: data), contents.heard.count <= 1_000, contents.heard.keys.allSatisfy({ $0.utf8.count <= 16 }) else { throw Problem(message: "What's in this app can't be read. The phone that shares it can put that right.") }
     self = contents
   }
 
   func packed() throws -> Data {
     let data = try JSONEncoder().encode(self)
-    guard data.count <= Place.limit else { throw Problem(message: "There's too much in this app to share it through iCloud.") }
+    guard data.count <= Place.Piece.data.limit else { throw Problem(message: "There's too much in this app to share it through iCloud.") }
     return data
   }
 }
