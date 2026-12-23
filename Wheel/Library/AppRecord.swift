@@ -43,5 +43,5 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
     return line
   }
 
-  var tint: Color { Palette.names[color] ?? .gray }
+  var tint: Color { Palette.tint(color) ?? .gray }
 }

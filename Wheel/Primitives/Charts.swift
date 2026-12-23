@@ -16,7 +16,7 @@ struct ChartView: View {
   }
 
   var body: some View {
-    let points = points, color = Palette.color(node["color"], tint: app.tint) ?? app.tint
+    let points = points, color = app.color(node["color"]) ?? app.tint
     let dates = node.flag("dates"), numeric = !points.isEmpty && points.allSatisfy { $0.x != nil }
     Chart(points) { p in
       if node.string("type") == "pie" {
@@ -81,7 +81,7 @@ struct CanvasView: View {
 
   private func draw(_ stroke: Stroke, in context: inout GraphicsContext) {
     let at = stroke.at
-    let fill = Palette.color(stroke.fill, tint: app.tint), line = Palette.color(stroke.stroke, tint: app.tint)
+    let fill = app.color(stroke.fill), line = app.color(stroke.stroke)
     context.opacity = stroke.opacity
     var path = Path()
     switch stroke.op {
@@ -92,9 +92,9 @@ struct CanvasView: View {
       if stroke.closed == true { path.closeSubpath() }
     case "text" where at.count == 3:
       let weight = Palette.weights[stroke.weight ?? ""] ?? .regular
-      return context.draw(Text(stroke.text ?? "").font(.system(size: at[2], weight: weight, design: .rounded)).foregroundStyle(fill ?? .primary), at: CGPoint(x: at[0], y: at[1]))
+      return context.draw(Text(stroke.text ?? "").font(.system(size: at[2], weight: weight, design: .rounded)).foregroundStyle(fill ?? app.ink), at: CGPoint(x: at[0], y: at[1]))
     case "symbol" where at.count == 3:
-      return context.draw(Text(Image(systemName: stroke.text ?? "questionmark")).font(.system(size: at[2])).foregroundStyle(fill ?? .primary), at: CGPoint(x: at[0], y: at[1]))
+      return context.draw(Text(Image(systemName: stroke.text ?? "questionmark")).font(.system(size: at[2])).foregroundStyle(fill ?? app.ink), at: CGPoint(x: at[0], y: at[1]))
     default: return
     }
     if let fill { context.fill(path, with: .color(fill)) }

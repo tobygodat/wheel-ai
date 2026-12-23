@@ -24,39 +24,70 @@ nonisolated enum Palette {
   ]
 
   /// "blue", "blue/20" for 20% opacity, "#RRGGBB", or { light, dark }.
-  static func color(_ value: JSON?, tint: Color = .accentColor) -> Color? {
-    if let light = value?["light"], let dark = value?["dark"], let light = color(light, tint: tint), let dark = color(dark, tint: tint) {
+  static func color(_ value: JSON?, tint: Color = .accentColor, theme: Theme? = nil) -> Color? {
+    if let light = value?["light"], let dark = value?["dark"], let light = color(light, tint: tint, theme: theme), let dark = color(dark, tint: tint, theme: theme) {
       return Color(uiColor: UIColor { UIColor($0.userInterfaceStyle == .dark ? dark : light) })
     }
     guard case .string(let text)? = value else { return nil }
     let parts = text.split(separator: "/")
     guard let name = parts.first else { return nil }
-    let base: Color? = name == "tint" ? tint : name.hasPrefix("#") ? hex(name.dropFirst()) : names[String(name)]
+    let base: Color? = name == "tint" ? tint : name.hasPrefix("#") ? hex(name.dropFirst()) : theme?.color(String(name)) ?? names[String(name)]
     guard parts.count == 2, let percent = Double(parts[1]) else { return base }
     return base?.opacity(percent / 100)
   }
 
-  private static func hex(_ digits: Substring) -> Color? {
+  private static func hex(_ digits: Substring) -> Color? { number(digits).map(rgb) }
+  private static func number(_ digits: Substring) -> Int? {
     let full = digits.count == 3 ? digits.map { "\($0)\($0)" }.joined() : String(digits)
-    guard full.count == 6, let n = Int(full, radix: 16) else { return nil }
-    return rgb(n)
+    return full.count == 6 ? Int(full, radix: 16) : nil
   }
+
+  /// An app's main color, by name or as "#RRGGBB". The agent picks one shade, so it's shifted where it would be
+  /// hard to see: darker in light mode, lighter in dark mode.
+  static func tint(_ name: String) -> Color? {
+    guard name.hasPrefix("#") else { return names[name] }
+    guard let base = number(name.dropFirst()) else { return nil }
+    func shifted(_ scheme: ColorScheme) -> UIColor {
+      let ground = scheme == .dark ? rgb(0x1C1C1E) : .white, edge = scheme == .dark ? Color.white : .black
+      let mixed = stride(from: 0.0, through: 1, by: 0.05).lazy.map { rgb(base).mix(with: edge, by: $0) }.first { contrast($0, ground, scheme) >= 3 }
+      return UIColor(Color(resolve(mixed ?? edge, scheme)))
+    }
+    let light = shifted(.light), dark = shifted(.dark)
+    return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+  }
+
+  /// White for words on a filled button, or black where white wouldn't show.
+  static func label(on fill: Color) -> Color {
+    let white = [ColorScheme.light, .dark].map { contrast(.white, fill, $0) >= 2.4 }
+    return Color(uiColor: UIColor { white[$0.userInterfaceStyle == .dark ? 1 : 0] ? .white : .black })
+  }
+
+  static func resolve(_ color: Color, _ scheme: ColorScheme) -> Color.Resolved {
+    var environment = EnvironmentValues()
+    environment.colorScheme = scheme
+    return color.resolve(in: environment)
+  }
+  /// How far apart two colors are in brightness, from 1 to 21. Text needs 4.5.
+  static func contrast(_ a: Color, _ b: Color, _ scheme: ColorScheme) -> Double {
+    let (a, b) = (resolve(a, scheme), resolve(b, scheme))
+    func light(_ c: Color.Resolved) -> Double { 0.2126 * Double(c.linearRed) + 0.7152 * Double(c.linearGreen) + 0.0722 * Double(c.linearBlue) }
+    return (max(light(a), light(b)) + 0.05) / (min(light(a), light(b)) + 0.05)
+  }
+
   /// A named color as clay takes it, which is the same in light and dark.
   static func pigment(_ name: String?) -> SIMD3<Float> {
-    var environment = EnvironmentValues()
-    environment.colorScheme = .light
-    let c = (name.flatMap { names[$0] } ?? Glaze.all[0].color).resolve(in: environment)
+    let c = resolve(name.flatMap(tint) ?? Glaze.all[0].color, .light)
     return SIMD3(c.red, c.green, c.blue)
   }
   static func rgb(_ n: Int) -> Color { Color(red: Double(n >> 16 & 255) / 255, green: Double(n >> 8 & 255) / 255, blue: Double(n & 255) / 255) }
 
   static func font(_ node: Node, default standard: Font = .body) -> Font {
     let weight = node.string("weight").flatMap { weights[$0] }
-    let design: Font.Design = switch node.string("design") { case "rounded": .rounded; case "mono": .monospaced; case "serif": .serif; default: .default }
+    let design: Font.Design? = switch node.string("design") { case "rounded": .rounded; case "mono": .monospaced; case "serif": .serif; case "plain": .default; default: nil }
     var font = standard
-    if let points = node["size"], case .number(let size) = points { font = .system(size: size, weight: weight ?? .regular, design: design) }
+    if let points = node["size"], case .number(let size) = points { font = .system(size: size, weight: weight, design: design) }
     else if let style = node.string("style").flatMap({ styles[$0] }) { font = .system(style, design: design) }
-    else if design != .default { font = .system(.body, design: design) }
+    else if design != nil { font = .system(.body, design: design) }
     return weight.map { font.weight($0) } ?? font
   }
 
@@ -79,7 +110,7 @@ struct Styled: ViewModifier {
   @Environment(MiniApp.self) private var app
 
   func body(content: Content) -> some View {
-    let background = Palette.color(node["bg"], tint: app.tint)
+    let background = app.color(node["bg"])
     content
       .modifier(Padded(value: node["padding"]))
       .frame(width: node.points("width"), height: node.points("height"), alignment: Palette.frame(node.string("align")))

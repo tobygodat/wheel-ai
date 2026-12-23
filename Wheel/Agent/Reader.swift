@@ -29,14 +29,16 @@ nonisolated struct Reader {
       block = block == nil ? line.dropFirst(3).trimmingCharacters(in: .whitespaces) : nil
       body = ""
       if let block, block.hasPrefix("j") { writing = true }
+      // Pages come after the script that names them, and take the longest. This is the one being written now.
+      if let page = Source.page(line) { parts.removeAll { $0 == page }; parts.append(page) }
     } else if block == "sketch" { body += line + "\n" }
-    else if block != nil { for name in Self.parts(in: line) where !parts.contains(name) { parts.append(name) } }
+    else if let block, block.hasPrefix("j") { for name in Self.parts(in: line) where !parts.contains(name) { parts.append(name) } }
   }
 
   static func parts(in code: Substring) -> [String] {
-    guard code.contains("part:") else { return [] }
+    guard code.contains("part:") || code.contains("Page(") else { return [] }
     var seen = Set<String>()
-    return code.matches(of: /\bpart:\s*(?:"([^"]+)"|'([^']+)')/).compactMap { ($0.1 ?? $0.2).map(String.init) }.filter { seen.insert($0).inserted }
+    return code.matches(of: /(?:\bpart:\s*|\bPage\(\s*)(?:"([^"]+)"|'([^']+)')/).compactMap { ($0.1 ?? $0.2).map(String.init) }.filter { seen.insert($0).inserted }
   }
 }
 
@@ -44,8 +46,8 @@ nonisolated struct Reader {
 nonisolated struct Pace: Equatable {
   /// Seconds from asking to a working app, and letters in the reply. These are what Claude Opus 5.6 did in our own
   /// tests, until this phone has three of its own.
-  var seconds = 30.0...70.0
-  var letters = 7_000.0...10_500.0
+  var seconds = 70.0...140.0
+  var letters = 13_000.0...23_500.0
 
   init() {}
   init(_ kind: String, in defaults: UserDefaults = .standard) {

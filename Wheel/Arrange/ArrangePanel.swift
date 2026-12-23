@@ -28,7 +28,7 @@ struct ArrangePanel: View {
   private var whole: some View {
     VStack(spacing: 12) {
       HStack(spacing: 12) {
-        Button(action: makeIcon) { IconArt(symbol: symbol, tint: Palette.names[color] ?? .gray, choice: choice, picture: picture).frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 10, style: .continuous)) }
+        Button(action: makeIcon) { IconArt(symbol: symbol, tint: Palette.tint(color) ?? .gray, choice: choice, picture: picture).frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 10, style: .continuous)) }
           .buttonStyle(Dimming()).accessibilityLabel("Change app icon")
         TitleField(prompt: "Name", title: name, font: .title3.weight(.semibold)) { new in app.arrange { $0.name = Arrangement.swap($0.name, shown: name, to: new) } }
         if app.arrangement != Arrangement() { Button("Reset") { withAnimation(.snappy) { app.arrange { $0 = Arrangement() } } }.font(.subheadline).tint(.secondary) }
@@ -36,7 +36,7 @@ struct ArrangePanel: View {
       HStack(spacing: 0) {
         ForEach([original] + Glaze.all.map(\.name), id: \.self) { choice in
           if choice == original || choice != Glaze.all.first(where: { $0.name == original })?.name {
-            Swatch(name: choice.capitalized, color: Palette.names[choice] ?? .gray, picked: choice == color) { app.arrange { $0.color = Arrangement.swap($0.color, shown: color, to: choice) } }.frame(maxWidth: .infinity)
+            Swatch(name: choice.hasPrefix("#") ? "Original" : choice.capitalized, color: Palette.tint(choice) ?? .gray, picked: choice == color) { app.arrange { $0.color = Arrangement.swap($0.color, shown: color, to: choice) } }.frame(maxWidth: .infinity)
           }
         }
       }

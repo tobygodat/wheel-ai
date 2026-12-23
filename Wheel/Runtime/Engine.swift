@@ -35,10 +35,9 @@ nonisolated final class Engine: @unchecked Sendable {
   private var callbacks: [Int: JSValue] = [:]
   private var nextCallback = 0
 
-  static let prelude: String = {
-    let url = Bundle.main.url(forResource: "prelude", withExtension: "js")!
-    return try! String(contentsOf: url, encoding: .utf8)
-  }()
+  static func resource(_ name: String) -> String { try! String(contentsOf: Bundle.main.url(forResource: name, withExtension: "js")!, encoding: .utf8) }
+  static let common = resource("common")
+  static let prelude = "globalThis.__common = \(common);\n\(resource("prelude"))"
 
   init(code: String, host: Host) throws {
     try run(within: 3) { [self] in
@@ -51,7 +50,7 @@ nonisolated final class Engine: @unchecked Sendable {
       context.evaluateScript(Self.prelude)
       wheel = context.objectForKeyedSubscript("__wheel")
       context.globalObject.deleteProperty("__wheel")
-      context.evaluateScript(code, withSourceURL: URL(string: "app.js"))
+      context.evaluateScript(Source(code).script, withSourceURL: URL(string: "app.js"))
     }
   }
 
@@ -63,7 +62,9 @@ nonisolated final class Engine: @unchecked Sendable {
   func fire(_ timer: Int) throws -> Commit { try commit("fire", [timer]) }
   func navigate(_ ids: [String]) throws -> Commit { try commit("navigate", [JSON.array(ids.map(JSON.string)).text]) }
   func info() throws -> JSON { try decode(text("info", [])) }
-  func rehearse() throws -> [String] { try decode(text("rehearse", [], within: 6)) }
+  func rehearse() throws -> Rehearsal { try decode(text("rehearse", [], within: 6)) }
+  /// Goes back to a page the rehearsal found, by its place in `Rehearsal.pages`.
+  func visit(_ page: Int) throws -> Commit { try commit("visit", [page]) }
   func frame(_ id: String, _ size: CGSize, _ time: Double) throws -> [Stroke] {
     try decode(text("frame", [id, size.width, size.height, time], within: 0.5))
   }

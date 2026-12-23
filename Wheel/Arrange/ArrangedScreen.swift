@@ -65,7 +65,7 @@ struct ArrangedScreen: View {
       .onTapGesture { withAnimation(.snappy(duration: 0.2)) { app.picked = nil } }
       .onChange(of: node.kids.map { $0.string("part") }) { if let picked = app.picked, drag == nil { withAnimation(.snappy) { reader.scrollTo(picked) } } }
     }
-    .background(Color(uiColor: .systemGroupedBackground))
+    .background(app.background)
     .sensoryFeedback(.selection, trigger: app.picked)
     .sensoryFeedback(.impact(weight: .light), trigger: drag?.to) { old, new in old != nil && new != nil }
   }
@@ -156,6 +156,7 @@ private struct PartView: View {
 /// List rows outside a list. A long one stops after a few, so a part never outgrows the screen it's moved around on.
 private struct Rows: View {
   let nodes: [Node]
+  @Environment(MiniApp.self) private var app
   private let most = 4
 
   var body: some View {
@@ -168,6 +169,6 @@ private struct Rows: View {
       }
       if extra > 0 { Text("\(extra) more").font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12) }
     }
-    .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
+    .background(app.card, in: .rect(cornerRadius: 20, style: .continuous))
   }
 }

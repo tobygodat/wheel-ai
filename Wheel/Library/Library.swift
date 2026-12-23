@@ -76,7 +76,7 @@ import SwiftUI
   func change(_ id: String, _ request: String, problem: Problem? = nil, with agent: any Agent) {
     guard let app = self[id] else { return }
     let job = Job(id: id, request: request, isNew: false, problem: problem), code = code(id, app.current)
-    job.plan = Reader.parts(in: Substring(code ?? ""))
+    job.plan = Reader.parts(in: Substring(Source(code ?? "").script))
     start(job, Maker.Job(request: request, code: code, state: state(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: app.arrangement?.brief), agent)
   }
 
@@ -184,7 +184,7 @@ import SwiftUI
   private func dress(_ app: inout AppRecord, in checked: Checked) {
     if !checked.name.isEmpty { app.name = app.arrangement?.name?.over(checked.name) ?? checked.name }
     app.symbol = UIImage(systemName: checked.symbol) == nil ? "app.dashed" : checked.symbol
-    let color = Palette.names[checked.color] == nil ? "gray" : checked.color
+    let color = Palette.tint(checked.color) == nil ? "gray" : checked.color
     app.color = app.arrangement?.color?.over(color) ?? color
   }
 
