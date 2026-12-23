@@ -83,6 +83,11 @@ import SwiftUI
   @ObservationIgnored private var running: [String: MiniApp] = [:]
   /// The open apps that are used together with other phones.
   private(set) var rooms: [String: Room] = [:]
+  /// The open apps that are shared through iCloud, and the ones that were just closed and still have something to send.
+  private(set) var boards: [String: Board] = [:]
+  @ObservationIgnored private var closing: [String: Board] = [:]
+  /// Places this phone is done with and iCloud doesn't know about yet.
+  @ObservationIgnored private var leaving: [Place] { didSet { try? JSONEncoder().encode(leaving).write(to: root.appending(path: "leaving.json"), options: .atomic) } }
   @ObservationIgnored private var visits: [String: UUID] = [:]
   @ObservationIgnored private var pictures: [String: UIImage] = [:]
   @ObservationIgnored private let root: URL
@@ -92,8 +97,12 @@ import SwiftUI
 
   @ObservationIgnored private let agent: () -> (any Agent)?
 
-  init(root: URL = URL.applicationSupportDirectory.appending(path: "Apps"), connectors: Connectors? = nil, reminders: Reminders? = nil, agent: @escaping () -> (any Agent)? = { nil }) {
+  @ObservationIgnored let cloud: any Cloud
+
+  init(root: URL = URL.applicationSupportDirectory.appending(path: "Apps"), connectors: Connectors? = nil, reminders: Reminders? = nil, cloud: any Cloud = ICloud(), agent: @escaping () -> (any Agent)? = { nil }) {
     self.agent = agent
+    self.cloud = cloud
+    leaving = (try? JSONDecoder().decode([Place].self, from: Data(contentsOf: root.appending(path: "leaving.json")))) ?? []
     self.root = root
     self.connectors = connectors
     self.reminders = reminders
@@ -342,7 +351,7 @@ import SwiftUI
   func add(_ made: Maker.Made, to id: String, request: String, gently: Bool = false) throws {
     let app = try write(made, to: id, request: request, after: gently ? jobs[id]?.taken : nil), code = code(id, app.current) ?? ""
     save(app)
-    if app.seat != nil, Source(code).isWeb { unshare(id) }
+    if app.isTogether, Source(code).isWeb { unshare(id) }
     if let open = running[id] {
       let dress = { [weak self] in
         guard let app = self?[id], let open = self?.running[id] else { return }
@@ -388,7 +397,7 @@ import SwiftUI
     app.current = version
     save(app)
     if changes { forget(id) }
-    if isWeb, app.seat != nil { unshare(id) }
+    if isWeb, app.isTogether { unshare(id) }
     running[id]?.replace(code: code)
     let checked = await Checker.check(code: code, state: nil, alone: true)
     // Keep any icon or other edits made while this version was being checked.
@@ -418,17 +427,17 @@ import SwiftUI
 
   /// Adds an app from someone else as a new one, if it opens here, and returns its id. It starts with no permissions, and
   /// with no data unless it's one to use together.
-  func install(_ parcel: Parcel, state: String? = nil, seat: Seat? = nil, isPrivate: Bool = false) async throws -> String {
+  func install(_ parcel: Parcel, state: String? = nil, seat: Seat? = nil, place: Place? = nil, memory: Room.Memory? = nil, isPrivate: Bool = false) async throws -> String {
     try await Self.unpack(parcel)
     let checked = await Checker.check(code: parcel.code, state: nil, alone: true)
     try Task.checkCancellation()
     guard !checked.name.isEmpty else { throw Problem(message: "This app doesn't open. Ask whoever sent it for a newer copy.") }
     let id = Self.newID()
-    try add(.init(code: parcel.code, note: "", checked: checked), to: id, request: seat == nil ? "An app someone sent you" : "An app you use together")
-    if let seat, let state, var app = self[id] {
+    try add(.init(code: parcel.code, note: "", checked: checked), to: id, request: seat == nil && place == nil ? "An app someone sent you" : "An app you use together")
+    if let state, var app = self[id], seat != nil || place != nil {
       try Data(state.utf8).write(to: folder(id).appending(path: "state.json"), options: .atomic)
-      remember(Room.Memory(shared: state, code: Room.mark(parcel.code)), for: id)
-      app.seat = seat
+      remember(memory ?? Room.Memory(shared: state, code: Room.mark(parcel.code)), for: id)
+      (app.seat, app.place) = (seat, place)
       save(app)
       if isPrivate { makePrivate(id) }
     }
@@ -453,7 +462,7 @@ import SwiftUI
 
   /// Lets other phones use this app with this one while both have it open. Returns what they need to join.
   func share(_ id: String) {
-    guard var app = self[id], app.seat == nil, canShare(id) else { return }
+    guard var app = self[id], !app.isTogether, canShare(id) else { return }
     app.seat = .new()
     save(app)
     gather(id)
@@ -462,10 +471,73 @@ import SwiftUI
   /// Ends it for this phone. Everyone keeps the app, with what's in it now.
   func unshare(_ id: String) {
     rooms.removeValue(forKey: id)?.close(over: true)
+    if let place = self[id]?.place { leave(place) }
+    separate(id)
+  }
+
+  /// Makes an app that's used together this phone's own.
+  private func separate(_ id: String) {
+    [boards.removeValue(forKey: id), closing.removeValue(forKey: id)].forEach { $0?.drop() }
     try? FileManager.default.removeItem(at: folder(id).appending(path: "shared.json"))
     guard var app = self[id] else { return }
-    app.seat = nil
+    (app.seat, app.place) = (nil, nil)
     save(app)
+  }
+
+  // MARK: Through iCloud
+
+  /// Gives an app a place in this person's iCloud, where the ones they invite can get at it. Nobody can until then.
+  func publish(_ id: String) async throws {
+    guard let app = self[id], !app.isTogether, canShare(id) else { return }
+    try await cloud.check()
+    let place = Place.new()
+    // If this is cut short, there may be an empty place left.
+    do { try await cloud.make(place, title: app.name, picture: MiniAppEntity.png(app)) } catch { leave(place); throw error }
+    guard var app = self[id], !app.isTogether, canShare(id) else { return leave(place) }
+    app.place = place
+    save(app)
+    gather(id)
+  }
+
+  /// Ends it for this phone, once iCloud knows. For the one who shares it, that's the end of it for everyone.
+  func stop(_ id: String) async throws {
+    guard let place = self[id]?.place else { return }
+    // Or it would find out for itself that it's over.
+    boards.removeValue(forKey: id)?.drop()
+    do { try await cloud.leave(place) } catch { gather(id); throw error }
+    separate(id)
+  }
+
+  /// Lets go of a place as soon as iCloud can be reached. Nobody waits for it.
+  private func leave(_ place: Place) {
+    leaving.append(place)
+    Task { await settle() }
+  }
+
+  /// wheel.ai is in front again. It may have been away for days.
+  func wake() {
+    boards.values.forEach { $0.wake() }
+    if !leaving.isEmpty { Task { await settle() } }
+  }
+
+  func settle() async {
+    for place in leaving where (try? await cloud.leave(place)) != nil { leaving.removeAll { $0 == place } }
+  }
+
+  /// Gets an app that someone shares through iCloud, with what's in it.
+  func join(_ welcome: Welcome) async throws -> String {
+    var place = welcome.place
+    place.key = nil
+    if let mine = apps.first(where: { $0.place?.zone == place.zone }) { return mine.id }
+    try await cloud.check()
+    try await cloud.accept(welcome)
+    let news = try await cloud.news(in: place, since: nil)
+    guard let app = news.found[.app], let data = news.found[.data] else { throw Problem(message: "It isn't there yet. Whoever shares it has to open it once. Then try again.") }
+    let (parcel, edition) = try place.open(app.content), contents = try Contents(data.content), code = Room.mark(parcel.code)
+    guard !Source(parcel.code).isWeb else { throw Problem(message: "That app can't be used together.") }
+    guard contents.code == code else { throw Problem(message: "It's being changed right now. Try again in a moment.") }
+    let memory = Room.Memory(shared: contents.state, code: code, heard: contents.heard, tags: news.found.mapValues(\.tag), token: news.token, edition: edition)
+    return try await install(parcel, state: contents.state, place: place, memory: memory, isPrivate: contents.isPrivate)
   }
 
   /// Finds the phone that shares an app, and gets the app and its data from it. `arrived` is called once it has those.
@@ -485,17 +557,21 @@ import SwiftUI
   }
 
   private func gather(_ id: String) {
-    guard rooms[id] == nil, let app = running[id], let seat = self[id]?.seat else { return }
+    guard rooms[id] == nil, boards[id] == nil, let app = running[id], let record = self[id], record.isTogether else { return }
+    // It was opened again before the last of it was sent. That's still in its memory.
+    closing.removeValue(forKey: id)?.drop()
     let memory = try? JSONDecoder().decode(Room.Memory.self, from: Data(contentsOf: folder(id).appending(path: "shared.json")))
-    rooms[id] = Room(seat, app: app, desk: .init(memory: memory ?? .init(), keep: { [weak self] in self?.remember($0, for: id) }, parcel: { [weak self, weak app] in
+    let desk = Room.Desk(memory: memory ?? .init(), keep: { [weak self] in self?.remember($0, for: id) }, parcel: { [weak self, weak app] in
       var parcel = self?.parcel(id)
       // The code on screen, which is the one the data goes with.
       if let app { parcel?.code = app.code }
       return parcel
     }, update: { [weak self] in self?.follow($0, for: id) }, over: { [weak self] in
-      self?.unshare(id)
+      if record.place == nil { self?.unshare(id) } else { self?.separate(id) }
       self?.running[id]?.tell("This isn't shared any more", "You keep the app, with what's in it now.")
-    }, isPrivate: { [weak self] in self?.isPrivate(id) == true }, makePrivate: { [weak self] in self?.makePrivate(id) }))
+    }, isPrivate: { [weak self] in self?.isPrivate(id) == true }, makePrivate: { [weak self] in self?.makePrivate(id) })
+    if let place = record.place { boards[id] = Board(place, app: app, desk: desk, cloud: cloud) }
+    else if let seat = record.seat { rooms[id] = Room(seat, app: app, desk: desk) }
   }
 
   private func remember(_ memory: Room.Memory, for id: String) {
@@ -661,6 +737,10 @@ import SwiftUI
   /// Closing drops the app's temporary `ui`, timers and engine, like quitting any other app.
   func close(_ id: String) {
     rooms.removeValue(forKey: id)?.close()
+    if let board = boards.removeValue(forKey: id) {
+      closing[id] = board
+      board.close { [weak self, weak board] in if self?.closing[id] === board { self?.closing[id] = nil } }
+    }
     running.removeValue(forKey: id)?.close()
   }
 
@@ -689,7 +769,7 @@ import SwiftUI
       running[app.id]?.revoke(permission)
       save(app)
     }
-    rooms.removeValue(forKey: id)?.close(over: true)
+    unshare(id)
     running[id] = nil
     apps.removeAll { $0.id == id }
     reminders?.sync(apps)

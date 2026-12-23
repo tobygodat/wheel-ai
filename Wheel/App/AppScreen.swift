@@ -148,7 +148,7 @@ struct AppScreen: View {
     items.append(.init(title: "App icon", symbol: "app.badge.checkmark") { sheet = .icon })
     if isMine { items.append(.init(title: "Versions", symbol: "clock.arrow.circlepath") { sheet = .versions }) }
     if !record.allowed.isEmpty || record.reminding != nil { items.append(.init(title: "Permissions", symbol: "hand.raised") { sheet = .permissions }) }
-    items += [record.seat == nil ? .init(title: "Share", symbol: "square.and.arrow.up") { sheet = .share } : .init(title: "Used together", symbol: "person.2") { sheet = .share },
+    items += [!record.isTogether ? .init(title: "Share", symbol: "square.and.arrow.up") { sheet = .share } : .init(title: "Used together", symbol: "person.2") { sheet = .share },
               .init(title: "Add to Home Screen", symbol: "plus.app") { sheet = .place }, .init(title: "All apps", symbol: "square.grid.2x2", away: true) { router.showLibrary() }]
     return items
   }

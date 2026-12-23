@@ -15,8 +15,12 @@ import Foundation
     var sent: String?, number = 0
     /// The code that those two go with.
     var code: String?
-    /// For a host: the number of the last thing it took from each guest.
+    /// For a host: the number of the last thing it took from each guest. In iCloud: that of each phone, as last seen there.
     var heard: [String: Int] = [:]
+    /// The rest is for apps that are shared through iCloud. The versions this phone last saw there, and how far it has read.
+    var tags: [Place.Piece: Stamp]?, token: Data?
+    /// For the phone that shares it: a mark of the code that's there. For the others too: how many editions of it there were.
+    var told: String?, edition: Int?
   }
 
   /// What a room needs from the library.
@@ -42,12 +46,13 @@ import Foundation
 
   @ObservationIgnored private weak var app: MiniApp?
   @ObservationIgnored private let desk: Desk
-  @ObservationIgnored private var memory: Memory { didSet { if memory != oldValue { desk.keep(memory) } } }
+  @ObservationIgnored private let copy: Copy
+  private var memory: Memory { get { copy.memory } set { copy.memory = newValue } }
   @ObservationIgnored private var work: Task<Void, Never>?
 
   init(_ seat: Seat, app: MiniApp, desk: Desk, guests: @escaping (Seat) -> AsyncStream<Radio.Event> = Radio.guests,
        host: @escaping (Seat, @escaping @Sendable (String?) -> Void) async throws -> any Line = { try await Radio.host(of: $0, trouble: $1) }) {
-    (self.seat, self.app, self.desk, memory) = (seat, app, desk, desk.memory)
+    (self.seat, self.app, self.desk, copy) = (seat, app, desk, Copy(desk.memory, keep: desk.keep))
     (app.isShared, app.isGuest) = (true, !seat.isHost)
     app.changed = { [weak self] in self?.changed() }
     work = Task { [weak self] in
@@ -179,18 +184,13 @@ import Foundation
   // MARK: Guest
 
   @ObservationIgnored private var line: (any Line)?
-  /// True until the host has first said how things are on this line.
-  @ObservationIgnored private var isFirst = true
-  @ObservationIgnored private var isMerging = false
   @ObservationIgnored private var missed: Note?
   /// How long until it looks for the host again.
   @ObservationIgnored private var pause = 1.0
-  /// Code that couldn't start here, and that the host's data has been tried with.
-  @ObservationIgnored private var tried: String?
 
   private func begin(_ line: any Line) {
     guard let app else { return line.close() }
-    (self.line, isFirst, missed) = (line, true, nil)
+    (self.line, copy.isFirst, missed) = (line, true, nil)
     line.send(.hello(name: app.me, code: Self.mark(app.code)))
   }
   private func lost() { (line, here) = (nil, 1) }
@@ -202,60 +202,21 @@ import Foundation
     if isPrivate { desk.makePrivate() }
     if parcel == nil, case .now(let older, _, _, _, _) = missed { parcel = older }
     missed = nil
-    let arrived = heard >= memory.number, known = arrived ? memory.sent ?? memory.shared : memory.shared
-    // What the app does by itself as it opens isn't something this person did, if others have gone on in the meantime. A
-    // list that starts afresh every morning would do that to what they have ticked off since.
-    let start = isFirst && state != known && app.loaded.from == known ? app.loaded.to : known
-    // Something on its way is something done here, even if it has been undone since.
-    let isIdle = app.state == start && (arrived || isFirst || memory.sent == nil)
-    // Nothing goes out until it's clear what's new here, and in the shape the new code has for it.
-    isMerging = true
-    if let parcel = parcel?.clean, parcel.code != app.code { desk.update(parcel) }
-    // This phone missed a version, and the code can't read data that old. It can read the host's.
-    let isLost = app.isLost && tried != app.code
-    if isLost {
-      tried = app.code
-      app.start(on: state)
-      if !app.isLost, !isIdle { app.tell("This app was changed while you were away", "What you did in it since then didn't fit the new version.") }
-    }
-    // Someone who has done nothing here takes the host's data as it is.
-    let since = isLost || (isIdle && state != known) ? app.state : start == known ? nil : start.flatMap(app.data)
-    let isDone = app.problem == nil
-    let shown = isDone && take(state, heard: heard, since: since, in: app)
-    isMerging = false
-    guard isDone else { missed = .now(app: parcel, state: state, heard: heard, here: here, isPrivate: isPrivate); return }
-    guard shown else {
-      // This phone can't show how things are now. Sending what it has would undo that for everyone, so it hangs up.
+    switch copy.hear(state, heard: heard, parcel: parcel?.clean, in: app, update: desk.update) {
+    case .later: missed = .now(app: parcel, state: state, heard: heard, here: here, isPrivate: isPrivate)
+    case .hidden:
+      // Sending what it has would undo that for everyone, so it hangs up.
       (trouble, pause) = ("This phone couldn't show the latest change.", 15)
       line?.close()
-      return lost()
+      lost()
+    case .done:
+      pause = 1
+      push()
     }
-    (isFirst, pause) = (false, 1)
-    push()
-  }
-
-  /// Works what the host has now into what was done here since `start`, or since what the two last had in common. False if
-  /// the app can't show that.
-  private func take(_ state: String, heard: Int, since start: String?, in app: MiniApp) -> Bool {
-    let code = Self.mark(app.code)
-    var next = memory
-    if next.code != code { (next.shared, next.sent, next.code) = (next.shared.flatMap(app.data), next.sent.flatMap(app.data), code) }
-    if let start { (next.shared, next.sent) = (start, nil) }
-    let shared = next.shared ?? app.state ?? state, arrived = heard >= next.number
-    // What the host has now has what this phone sent in it, or doesn't yet.
-    let base = arrived ? next.sent ?? shared : shared
-    // On a new line, what hasn't arrived by now never will. It goes again with whatever else is new here.
-    next.sent = arrived || isFirst ? nil : next.sent.map { app.mix($0, state, since: shared) ?? $0 }
-    // It goes on from the host's number, but not from one so high that there's no next.
-    (next.shared, next.number) = (state, max(next.number, min(heard, .max / 2)))
-    guard app.merge(state, since: base, winning: false) else { return false }
-    memory = next
-    return true
   }
 
   private func push() {
-    guard !isMerging, !isFirst, let line, memory.sent == nil, let app, app.problem == nil, let shared = memory.shared, let state = app.state, state != shared else { return }
-    (memory.sent, memory.number) = (state, memory.number + 1)
-    line.send(.did(number: memory.number, code: Self.mark(app.code), base: shared, state: state, isPrivate: desk.isPrivate()))
+    guard let line, let app, let did = copy.next(in: app) else { return }
+    line.send(.did(number: did.number, code: Self.mark(app.code), base: did.base, state: did.state, isPrivate: desk.isPrivate()))
   }
 }

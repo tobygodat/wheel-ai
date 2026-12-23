@@ -6,25 +6,40 @@ struct ShareSheet: View {
   let app: AppRecord
   @Environment(Library.self) private var library
   @Environment(\.dismiss) private var dismiss
+  @State private var publishing: Task<Void, Never>?
+  @State private var problem: String?
 
   var body: some View {
     let app = library[app.id] ?? app
     NavigationStack {
-      if let seat = app.seat { Together(app: app, seat: seat) { dismiss() } } else { choices }
-    }.tint(.primary).presentationDetents(app.seat == nil ? [.medium, .large] : [.large])
-      .presentationBackground(Color(uiColor: app.seat == nil ? .systemGroupedBackground : .systemBackground))
+      if let seat = app.seat { Together(app: app, seat: seat) { dismiss() } }
+      else if let place = app.place { Anywhere(app: app, place: place) { dismiss() } }
+      else { choices }
+    }.tint(.primary).presentationDetents(app.isTogether ? [.large] : [.medium, .large])
+      .presentationBackground(Color(uiColor: app.isTogether ? .systemBackground : .systemGroupedBackground))
+  }
+
+  private func publish() {
+    problem = nil
+    publishing = Task {
+      do { try await library.publish(app.id) } catch { problem = error.localizedDescription }
+      publishing = nil
+    }
   }
 
   private var choices: some View {
       List {
         let canShare = library.canShare(app.id)
         Section {
-          Button { library.share(app.id) } label: { Choice(title: "Use it together", detail: "Everyone near you sees the same thing and can change it.", symbol: "person.2") }.disabled(!canShare)
-        } footer: {
+          Button { withAnimation(.smooth) { library.share(app.id) } } label: { Choice(title: "With people near you", detail: "They join by scanning a code. Nothing leaves your phones.", symbol: "iphone.radiowaves.left.and.right") }
+          Button(action: publish) { Choice(title: "With people anywhere", detail: "You invite them. It's kept in your iCloud.", symbol: "icloud", isBusy: publishing != nil) }
+        } header: { Text("Use it together") } footer: {
           let sources = library.sources(of: app.id)
-          if !canShare { Text("\(app.name) was made for the web, and those can't be used together yet.") }
+          if let problem { Text(problem).foregroundStyle(.red) }
+          else if !canShare { Text("\(app.name) was made for the web, and those can't be used together yet.") }
           else if !sources.isEmpty { Text("\(app.name) has read from \(sources.formatted()). Whoever joins sees what it saved from there.") }
-        }
+          else { Text("Everyone sees the same thing and can change it.") }
+        }.disabled(!canShare || publishing != nil)
         Section {
           SendLink(app: app) { Choice(title: "Send a copy", detail: "They get their own, with nothing saved in it.", symbol: "square.and.arrow.up") }
         } footer: { Text("They need wheel.ai to open it. " + (canShare ? "Names and places you mentioned when you asked for this app can be part of it." : "Anything written in its pages goes along.")) }
@@ -35,9 +50,10 @@ struct ShareSheet: View {
 
   struct Choice: View {
     let title: String, detail: String, symbol: String
+    var isBusy = false
     var body: some View {
       HStack(spacing: 16) {
-        Image(systemName: symbol).font(.title3).frame(width: 30)
+        Group { if isBusy { ProgressView() } else { Image(systemName: symbol).font(.title3) } }.frame(width: 30)
         VStack(alignment: .leading, spacing: 3) { Text(title); Text(detail).font(.subheadline).foregroundStyle(.secondary) }
         Spacer(minLength: 0)
       }.padding(.vertical, 6).contentShape(.rect)
@@ -46,7 +62,7 @@ struct ShareSheet: View {
 }
 
 /// Who's here, and on the phone that shares it, the code that lets more people in.
-private struct Together: View {
+struct Together: View {
   let app: AppRecord, seat: Seat
   let close: () -> Void
   @Environment(Library.self) private var library
@@ -81,7 +97,7 @@ private struct Together: View {
     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark", action: close) } }
   }
 
-  private struct Dot: LabelStyle {
+  struct Dot: LabelStyle {
     let color: Color
     func makeBody(configuration: Configuration) -> some View { HStack(spacing: 8) { configuration.icon.font(.system(size: 8)).foregroundStyle(color); configuration.title } }
   }
@@ -118,6 +134,7 @@ struct Arrivals: ViewModifier {
         switch arrival {
         case .parcel(let parcel): ArrivalSheet(parcel: parcel)
         case .invite(let invite): JoinSheet(invite: invite)
+        case .welcome(let welcome): WelcomeSheet(welcome: welcome)
         case .problem: EmptyView()
         }
       }
@@ -166,7 +183,7 @@ struct JoinSheet: View {
   }
 }
 
-private struct MainButton: View {
+struct MainButton: View {
   let title: String, busy: Bool
   let action: () -> Void
   var body: some View {

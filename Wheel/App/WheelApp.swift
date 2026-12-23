@@ -1,3 +1,4 @@
+import CloudKit
 import SwiftUI
 
 /// The objects everything hangs off. App Intents need them as well as the views.
@@ -9,7 +10,23 @@ enum Shared {
   static let router = Router()
 }
 
+/// iOS gives invitations from iCloud to a scene's delegate and to nobody else.
+private final class Doorman: NSObject, UIWindowSceneDelegate {
+  func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) { if let metadata = options.cloudKitShareMetadata { Shared.router.receive(metadata) } }
+  func windowScene(_ scene: UIWindowScene, userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) { Shared.router.receive(metadata) }
+}
+
+private final class Doors: NSObject, UIApplicationDelegate {
+  func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+    let setup = UISceneConfiguration(name: nil, sessionRole: session.role)
+    setup.delegateClass = Doorman.self
+    return setup
+  }
+}
+
 @main struct WheelApp: App {
+  @UIApplicationDelegateAdaptor private var doors: Doors
+
   // Before anything is on screen, or iOS drops the tap that opened wheel.ai.
   init() { Shared.reminders.listen() }
 
@@ -39,8 +56,8 @@ enum Shared {
   /// Something that came from another phone.
   var arrival: Arrival?
   enum Arrival: Identifiable {
-    case parcel(Parcel), invite(Invite), problem(String)
-    var id: String { switch self { case .parcel(let parcel): "parcel" + parcel.code; case .invite(let invite): invite.seat.room; case .problem(let words): words } }
+    case parcel(Parcel), invite(Invite), welcome(Welcome), problem(String)
+    var id: String { switch self { case .parcel(let parcel): "parcel" + parcel.code; case .invite(let invite): invite.seat.room; case .welcome(let welcome): welcome.id; case .problem(let words): words } }
   }
 
   /// Opens an invite, or a file someone sent. That's either where they keep it, or a copy iOS puts in wheel.ai's inbox, which
@@ -48,10 +65,7 @@ enum Shared {
   func receive(_ url: URL) {
     guard url.isFileURL else {
       guard let invite = Invite(url) else { return }
-      // They may have it already, open or not.
-      if let app = Shared.library.apps.first(where: { $0.seat?.room == invite.seat.room }) { if direct != app.id, opened?.id != app.id { showLibrary(); opened = .init(id: app.id) } }
-      else { show(.invite(invite)) }
-      return
+      return receive(.invite(invite)) { $0.seat?.room == invite.seat.room }
     }
     // Anything but one of wheel.ai's own files was made somewhere else.
     guard url.pathExtension.lowercased() == "wheel" else { return bring(url) }
@@ -60,6 +74,18 @@ enum Shared {
     let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
     do { show(.parcel(try Parcel(size > Parcel.limit ? Data(count: size) : Data(contentsOf: url)))) } catch { show(.problem((error as? Problem)?.message ?? "That file can't be opened.")) }
     if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
+  }
+
+  /// Opens an invitation that came through iCloud.
+  func receive(_ metadata: CKShare.Metadata) {
+    guard let welcome = ICloud.welcome(metadata) else { return show(.problem("That invitation can't be opened.")) }
+    receive(.welcome(welcome)) { $0.place?.zone == welcome.place.zone }
+  }
+
+  /// Shows an invitation, or the app it's for if they have that already, open or not.
+  private func receive(_ new: Arrival, unless isTheirs: (AppRecord) -> Bool) {
+    guard let app = Shared.library.apps.first(where: isTheirs) else { return show(new) }
+    if direct != app.id, opened?.id != app.id { showLibrary(); opened = .init(id: app.id) }
   }
 
   /// Something being brought in. The library shows it.
@@ -98,7 +124,7 @@ struct RootView: View {
     }
     .task { PageHost.prepare() }
     .onOpenURL { router.receive($0) }
-    .onChange(of: phase, initial: true) { if phase == .active { library.resume(with: connection.agent) } }
+    .onChange(of: phase, initial: true) { if phase == .active { library.resume(with: connection.agent); library.wake() } }
     // Siri, Spotlight and Shortcuts only learn about new apps when told.
     .onChange(of: library.apps.map { MiniAppEntity.Appearance($0) }, initial: true) { WheelShortcuts.updateAppShortcutParameters() }
   }
