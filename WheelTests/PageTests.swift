@@ -207,6 +207,9 @@ private func page(_ html: String, full: Bool = false, data: JSON = .null) -> Str
       #expect(Palette.contrast(Palette.label(on: deep), deep, scheme) >= 2.4 && Palette.contrast(Palette.label(on: pale), pale, scheme) >= 2.4)
     }
     #expect(Palette.resolve(Palette.label(on: pale), .dark) == Palette.resolve(.black, .dark))
+    for scheme in [ColorScheme.light, .dark] {
+      #expect(Palette.resolve(Palette.label(on: .green), scheme) == Palette.resolve(.white, scheme) && Palette.resolve(Palette.label(on: .yellow), scheme) == Palette.resolve(.black, scheme))
+    }
   }
 }
 

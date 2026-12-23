@@ -56,9 +56,9 @@ nonisolated enum Palette {
     return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
   }
 
-  /// White for words on a filled button, or black where white wouldn't show.
+  /// White for words on a filled button, as iOS has it even on green, or black where white wouldn't show, as on yellow.
   static func label(on fill: Color) -> Color {
-    let white = [ColorScheme.light, .dark].map { contrast(.white, fill, $0) >= 2.4 }
+    let white = [ColorScheme.light, .dark].map { contrast(.white, fill, $0) >= 1.9 }
     return Color(uiColor: UIColor { white[$0.userInterfaceStyle == .dark ? 1 : 0] ? .white : .black })
   }
 
