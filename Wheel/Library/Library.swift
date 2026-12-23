@@ -93,16 +93,18 @@ import SwiftUI
     guard let app = self[id] else { return }
     let job = Job(id: id, request: request, isNew: false, sees: agent.sees, problem: problem), code = code(id, app.current), view = isPrivate(id) ? nil : view
     job.plan = Reader.parts(in: Substring(Source(code ?? "").script))
+    let arranged = isPrivate(id) ? app.arrangement?.known(in: code ?? "") : app.arrangement
     // What was asked for while the last one was being worked on still comes after this.
     job.bench.asks = jobs[id]?.bench.asks ?? []
-    start(job, Maker.Job(request: request, code: code, state: state(id), isPrivate: isPrivate(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: app.arrangement?.brief, view: view), agent)
+    start(job, Maker.Job(request: request, code: code, state: state(id), isPrivate: isPrivate(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: arranged?.brief, view: view), agent)
     job.view = view
   }
 
-  /// True if the app reads a service the agent isn't allowed to look at. Then neither its screens nor its data go to the agent.
+  /// True if the app has read from a service the agent isn't allowed to look at, or one that's gone.
+  /// Then neither its screens nor its data go to the agent.
   func isPrivate(_ id: String) -> Bool {
     guard let app = self[id], let connectors else { return false }
-    return connectors.all.contains { one in !one.agentCanLook && app.allowed.contains { $0 == one.id || $0.hasPrefix(one.id + "/") } }
+    return app.services.contains { connectors[$0]?.agentCanLook != true }
   }
 
   func retry(_ job: Job, with agent: any Agent) {
@@ -173,15 +175,20 @@ import SwiftUI
     guard !Task.isCancelled, jobs[job.id] === job, !work.isPrivate else { return [] }
     if job.taken == nil { job.passed = made }
     if job.passedAt == nil { job.passedAt = .now }
-    // Someone who asked for a change is in the app, waiting for it. A new app only has to survive wheel.ai quitting:
-    // the library finds it the next time it starts.
-    if !job.isNew { take(job.id) } else if let app = try? write(made, to: job.id, request: job.request) { store(app) }
+    // Someone who asked for a change is in the app, waiting for it.
+    if job.isNew { stash(job) } else { take(job.id) }
     let (code, resets) = resets(in: made, after: job.taken)
     var arrangement = (job.isNew ? job.bench.arrangement : self[job.id]?.arrangement) ?? Arrangement()
     arrangement.forget(resets)
     let tint = Palette.tint(arrangement.color?.over(made.checked.color) ?? made.checked.color) ?? .gray
     // Someone who has been using it won't see its first screen again.
     return await Camera.shoot(code, fresh: work.state == nil || made.checked.used == nil ? made.checked.fresh : nil, used: made.checked.used, look: .init(tint: tint, arrangement: arrangement))
+  }
+
+  /// Puts a new app that works on the phone without listing it, so it's there the next time if wheel.ai quits.
+  private func stash(_ job: Job) {
+    guard job.isNew, self[job.id] == nil, let made = job.passed, let app = try? write(made, to: job.id, request: job.request) else { return }
+    store(app)
   }
 
   /// Hands over the version that works without waiting for the agent to finish looking. What it improves is offered later, as the next version.
@@ -253,17 +260,18 @@ import SwiftUI
   }
 
   func use(version: Int, of id: String) async {
-    guard let code = code(id, version) else { return }
-    // Touch-ups to the version they're leaving aren't wanted any more.
-    if let job = jobs[id], job.isExtra, job.bench.asks.isEmpty { cancel(id) }
+    guard var app = self[id], let code = code(id, version) else { return }
+    // Touch-ups to a version they're leaving aren't wanted any more.
+    if let job = jobs[id], job.isExtra, version != job.landed, job.bench.asks.isEmpty { cancel(id) }
+    app.current = version
+    save(app)
+    running[id]?.replace(code: code)
     let checked = await Checker.check(code: code, state: nil, alone: true)
     // Keep any icon or other edits made while this version was being checked.
-    guard var app = self[id] else { return }
-    app.current = version
+    guard var app = self[id], app.current == version else { return }
     dress(&app, in: checked)
     save(app)
     running[id]?.tint = app.tint
-    running[id]?.replace(code: code)
   }
 
   private func dress(_ app: inout AppRecord, in checked: Checked) {
@@ -280,6 +288,7 @@ import SwiftUI
     if let job = jobs[id], job.isNew {
       job.bench.arrangement = new
       if let pot = job.bench.pot { job.bench.icon = Kiln.shared?.icon(pot, color: new.color?.now ?? job.sketch?.color) }
+      stash(job)
     }
     guard var app = self[id] else { return }
     app.name = Arrangement.moved(app.name, from: app.arrangement?.name, to: new.name)
@@ -296,6 +305,7 @@ import SwiftUI
     if let job = jobs[id], job.isNew {
       job.touched = true
       job.bench.choice = choice
+      stash(job)
     } else if var app = self[id] {
       app.chosenIcon = choice
       save(app)
@@ -309,6 +319,7 @@ import SwiftUI
       job.bench.choice = .pot
       job.bench.pot = pot
       job.bench.icon = Kiln.shared?.icon(pot, color: job.bench.arrangement?.color?.now)
+      stash(job)
     }
     guard var app = self[id] else { return }
     app.chosenIcon = .pot
@@ -355,6 +366,7 @@ import SwiftUI
     }, allow: { [weak self] permission in
       guard let self, var app = self[id] else { return }
       app.allowed.insert(permission)
+      app.used = app.services
       save(app)
     }, keep: { [weak self] in self?.keep($0, for: id) }, remind: { [weak self] list in
       guard let self, self[id] != nil, visits[id] == visit else { return false }
@@ -385,6 +397,7 @@ import SwiftUI
 
   func revoke(_ permission: String, from id: String) {
     guard var app = self[id] else { return }
+    app.used = app.services
     app.allowed.remove(permission)
     running[id]?.revoke(permission)
     save(app)

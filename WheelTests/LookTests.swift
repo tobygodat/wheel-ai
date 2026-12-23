@@ -188,6 +188,8 @@ struct SittingTests {
     let made = try await make(judge, .init(request: "bigger", code: code("one"), view: picture))
     #expect(made.code == code("two"))
     #expect(judge.heard.map { $0[0].pictures.count } == [1, 0])
+    #expect(judge.heard.map { $0[0].text.contains("The picture is what they had in front of them") } == [true, false])
+    #expect(judge.heard[1][0].text.contains("can't be sent to you") && judge.heard[1][0].text.hasSuffix("bigger"))
     #expect(judge.sees == false)
   }
 
@@ -273,6 +275,48 @@ struct TakingTests {
     library.delete("a")
   }
 
+  /// Something else is still in line, so the work goes on, but from the version they chose.
+  @Test func goingBackHoldsWithARequestInLine() async throws {
+    let library = Library(root: .temporaryDirectory.appending(path: "Apps \(UUID().uuidString)")), flag = Flag()
+    let two = reply(code("two")), three = reply(code("three")), four = reply(code("four"))
+    let agent = Quick { messages in
+      if messages[0].text.hasSuffix("say four") { return messages.count == 1 ? (messages[0].text.contains("\"one\"") ? four : "It started from the wrong version.") : "Looks good." }
+      if messages.count == 1 { return two }
+      while !flag.isUp { try? await Task.sleep(for: .milliseconds(10)) }
+      return messages.count == 3 ? three : "Looks good."
+    }
+    try library.add(.init(code: code("one"), note: "", checked: await Checker.check(code: code("one"), state: nil)), to: "a", request: "a thing")
+    library.change("a", "say two", with: agent)
+    library.ask("a", "say four", with: agent)
+    try await until(within: 10) { library.jobs["a"]?.isExtra == true }
+    let back = Task { await library.use(version: 1, of: "a") }
+    await Task.yield()
+    // The touch-ups can come in while the old version is still being checked.
+    #expect(library["a"]?.current == 1)
+    flag.isUp = true
+    await back.value
+    try await until(within: 30) { library.jobs["a"] == nil }
+    #expect(library["a"]?.versions.map(\.request) == ["a thing", "say two", "say four"])
+    #expect(library["a"]?.versions.last?.from == 1)
+    library.delete("a")
+  }
+
+  /// Choosing the version they already have isn't going back.
+  @Test func choosingTheSameVersionKeepsItsTouchUps() async throws {
+    let library = Library(root: .temporaryDirectory.appending(path: "Apps \(UUID().uuidString)")), agent = Slow([reply(code("two")), reply(code("three")), "Looks good."])
+    try library.add(.init(code: code("one"), note: "", checked: await Checker.check(code: code("one"), state: nil)), to: "a", request: "a thing")
+    library.change("a", "say two", with: agent)
+    agent.go()
+    try await until(within: 10) { library.jobs["a"]?.isExtra == true }
+    let work = library.jobs["a"]?.task
+    await library.use(version: 2, of: "a")
+    #expect(library.jobs["a"] != nil)
+    agent.go(); agent.go()
+    await work?.value
+    #expect(library["a"]?.versions.count == 3)
+    library.delete("a")
+  }
+
   @Test func requestsInLineOutliveTheNextChange() async throws {
     let library = Library(root: .temporaryDirectory.appending(path: "Apps \(UUID().uuidString)")), code = code
     let words = ["say two", "say three", "say four"], codes = words.map { reply(code($0)) }
@@ -303,6 +347,11 @@ struct TakingTests {
     let later = Library(root: root)
     #expect(library[id] == nil && later[id]?.versions.map(\.request) == ["a thing"])
     #expect(later.open(id)?.tree?.first { $0.kind == "Text" }?.string("text") == "one")
+    // What they do by hand while it's looked over is kept too.
+    var hidden = Arrangement()
+    hidden.parts["Add"] = .init(hidden: true)
+    library.keep(hidden, for: id)
+    #expect(library[id] == nil && Library(root: root)[id]?.arrangement == hidden)
     library.take(id)
     #expect(library[id]?.versions.count == 1 && library[id]?.current == 1)
     library.delete(id)
@@ -492,12 +541,17 @@ struct EditTests {
   }
 
   /// The good edit beside it would otherwise go in, and the person would hear that everything had.
-  @Test(arguments: ["<<<<<<<\n  high\n=======\n  low", "<<<<<<<\n  high\n  low\n>>>>>>>"]) func anEditWithoutAnEndIsMissed(edit: String) throws {
+  @Test(arguments: ["<<<<<<<\n  high\n=======\n  low", "<<<<<<<\n  high\n  low\n>>>>>>>", "  high\n=======\n  low\n>>>>>>>"]) func anEditWithoutAnEndIsMissed(edit: String) throws {
     let good = "<<<<<<<\nconst a = 1;\n=======\nconst a = 5;\n>>>>>>>"
     for edits in [[good, edit], [edit, good]] {
       let split = try #require(Maker.split(reply(edits.joined(separator: "\n")), over: old))
       #expect(split.missed.count == 1 && split.missed[0].old.hasPrefix("  high"))
     }
+  }
+
+  @Test func wordsBetweenEditsAreIgnored() throws {
+    let split = try #require(Maker.split(reply("First:", "<<<<<<<\nconst a = 1;\n=======\nconst a = 5;\n>>>>>>>", "", ">>>>>>>", "Done."), over: old))
+    #expect(split.missed.isEmpty && split.code.contains("const a = 5;"))
   }
 
   @Test func aReplyThatStopsInsideABlockIsNoticed() throws {

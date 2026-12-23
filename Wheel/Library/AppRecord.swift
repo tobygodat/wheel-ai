@@ -22,6 +22,15 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   /// What the person has let it use: "api.example.com" to load from a site, "linear" to read from a connector,
   /// "linear/create_issue" to make that kind of change.
   var allowed: Set<String> = []
+  /// The services it has ever been let into. What it saved from them stays after the permission goes.
+  var used: Set<String>?
+  var services: Set<String> { (used ?? []).union(allowed.compactMap(Self.service)) }
+
+  /// The service a permission is for. A site's name always has a dot in it, and a service's id never does.
+  static func service(_ permission: String) -> String? {
+    let id = String(permission.prefix { $0 != "/" })
+    return id.contains(".") ? nil : id
+  }
 
   /// What it wants to remind the person of, and whether they said yes. Nil until it asks.
   var reminders: [Reminder]?
@@ -38,7 +47,7 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var icon: IconChoice { chosenIcon ?? (pot == nil ? .original : .pot) }
 
   // Everything added since build 1 is optional, because the apps already on a phone don't have it.
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, allowed = "allowedSites" }
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {

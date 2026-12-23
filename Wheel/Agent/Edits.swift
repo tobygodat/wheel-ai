@@ -4,10 +4,10 @@ import Foundation
 nonisolated struct Edits {
   struct Edit: Equatable { var old: String, new: String }
   private(set) var all: [Edit] = []
-  /// Edits without a middle or an end. There's no telling what was meant.
+  /// Edits without a beginning, a middle or an end. There's no telling what was meant.
   private(set) var broken: [Edit] = []
 
-  /// Reads one ```edit block. Anything outside the markers is ignored.
+  /// Reads one ```edit block. Words between edits are ignored.
   init(_ body: String) {
     var old: [String] = [], new: [String] = [], place = 0
     func drop() { if place > 0 { broken.append(Edit(old: old.joined(separator: "\n"), new: new.joined(separator: "\n"))) } }
@@ -15,8 +15,11 @@ nonisolated struct Edits {
       let mark = line.trimmingCharacters(in: .whitespaces)
       if mark.hasPrefix("<<<<<<<") { drop(); (old, new, place) = ([], [], 1) }
       else if place == 1, mark.hasPrefix("=======") { place = 2 }
-      else if place == 2, mark.hasPrefix(">>>>>>>") { all.append(Edit(old: old.joined(separator: "\n"), new: new.joined(separator: "\n"))); place = 0 }
-      else if place == 1 { old.append(line) } else if place == 2 { new.append(line) }
+      else if place == 2, mark.hasPrefix(">>>>>>>") { all.append(Edit(old: old.joined(separator: "\n"), new: new.joined(separator: "\n"))); (old, place) = ([], 0) }
+      else if place == 0, mark.hasPrefix(">>>>>>>") {
+        if !old.allSatisfy({ $0.allSatisfy(\.isWhitespace) }) { broken.append(Edit(old: old.joined(separator: "\n"), new: "")) }
+        old = []
+      } else if place == 2 { new.append(line) } else { old.append(line) }
     }
     drop()
   }

@@ -264,7 +264,48 @@ private func linear() throws -> Connector { Connector(id: "linear", name: "Linea
     again.change("a", "bigger", view: view, with: seer)
     await again.jobs["a"]?.task?.value
     #expect(seer.heard[1][0].pictures == [view] && seer.heard[1][0].text.contains("Fire Bob"))
+
+    // What it saved from the service is still there after the service has gone.
+    connectors.disconnect("linear")
+    again.forget(connector: "linear")
+    #expect(again["a"]?.allowed == [] && again.isPrivate("a"))
+    #expect(Library(root: root, connectors: connectors).isPrivate("a"))
     again.delete("a")
+  }
+
+  @Test func aPermissionIsForAServiceOrASite() {
+    #expect(AppRecord.service("linear") == "linear" && AppRecord.service("linear/create_issue") == "linear" && AppRecord.service("api.example.com") == nil)
+  }
+
+  /// A repair says what broke, but not whose row it was.
+  @Test func problemsInAPrivateAppAreToldWithoutItsData() async throws {
+    let state = #"{"rows":{"Fire Bob":{"title":"Fire Bob"}}}"#
+    let good = "app({ name: \"Ok\", icon: { symbol: \"plus\" }, state: { rows: {} }, view: (s) => Screen(\"Ok\", ...Object.values(s.rows).map((r) => Row(r.title, { tap: () => {} }))) })"
+    let bad = good.replacing("tap: () => {}", with: "tap: () => { throw new Error(\"No \" + r.title); }")
+    let reply = { (code: String) in "Done.\n\n```js\n\(code)\n```" }
+    for isPrivate in [true, false] {
+      let seer = Seer([reply(bad), reply(good), "Looks good."])
+      _ = try await Maker(agent: seer).make(.init(request: "bigger", code: good, state: state, isPrivate: isPrivate, problem: Problem(message: "No Fire Bob"))) { _ in }
+      #expect(seer.heard.count == 2 && seer.heard[1].last?.text.contains("I tried the app") == true)
+      #expect(seer.heard[1].contains { $0.text.contains("Bob") } != isPrivate)
+      #expect(!isPrivate || seer.heard[1][0].text.contains(#"{"rows":{"…":{"title":""}}}"#))
+    }
+  }
+
+  @Test func onlyNamesFromTheCodeAreRepeated() {
+    let veil = { (text: String) in Maker.veil(text, in: "Page(\"Sky\") Row(\"Add\") pick 5", state: #"{"a":["Ann Lee",7]}"#) }
+    #expect(veil(#"Row "Add" tap: x is undefined (line 2)"#) == #"Row "Add" tap: x is undefined (line 2)"#)
+    #expect(veil(#"In the page "Sky": After using "Call Bob": It broke"#) == #"In the page "…": It broke"#)
+    #expect(veil(#"Row "5" by 6" pipe" tap: It broke"#) == #"Row "…" tap: It broke"#)
+    #expect(veil(#"Row "5" pipe" tap: It broke"#) == #"Row "…" tap: It broke"#)
+    #expect(veil("No room for Ann Lee") == "No room for …")
+  }
+
+  @Test func namesFromTheDataAreNotInWhatWasArranged() {
+    var arrangement = Arrangement()
+    arrangement.order = ["Add", "Fire Bob"]
+    arrangement.parts = ["Add": .init(hidden: true), "Fire Bob": .init(size: 1.5)]
+    #expect(arrangement.known(in: "Button(\"Add\")").brief == "- \"Add\" is hidden.")
   }
 
   /// Plenty of services never label their tools. Those still count as changes, but the question doesn't claim they are.
