@@ -55,10 +55,13 @@ struct EdgeMenu: ViewModifier {
   private var handle: some View {
     let shape = RoundedRectangle(cornerRadius: mix(rest / 2, 28), style: .continuous)
     return ZStack(alignment: .leading) {
-      menu.fixedSize(horizontal: false, vertical: true).frame(width: Self.width)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { full = $0 }
-        .opacity(max(0, pull * 1.6 - 0.6))
-        .allowsHitTesting(pull == 1).accessibilityElement(children: .contain).accessibilityAddTraits(.isModal).accessibilityHidden(pull < 1)
+      // Not there at all while it's closed. Hiding it isn't enough: it's modal, and would still keep VoiceOver from the app.
+      if pull > 0 {
+        menu.fixedSize(horizontal: false, vertical: true).frame(width: Self.width)
+          .onGeometryChange(for: CGSize.self) { $0.size } action: { full = $0 }
+          .opacity(max(0, pull * 1.6 - 0.6))
+          .allowsHitTesting(pull == 1).accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+      }
       if busy != nil { ProgressView().controlSize(.small).frame(width: rest).opacity(1 - pull * 3) }
     }
     .frame(width: mix(rest, full.width), height: mix(Self.tall, full.height), alignment: .leading)
