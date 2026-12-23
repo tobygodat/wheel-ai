@@ -8,6 +8,7 @@ enum Shared {
   static let library = Library(connectors: connectors, reminders: reminders, agent: { connection.agent })
   static let connection = Connection()
   static let router = Router()
+  static let mailbox = Mailbox()
 }
 
 /// iOS gives invitations from iCloud to a scene's delegate and to nobody else.
@@ -33,7 +34,7 @@ private final class Doors: NSObject, UIApplicationDelegate {
   var body: some Scene {
     WindowGroup {
       RootView()
-        .environment(Shared.library).environment(Shared.connection).environment(Shared.router).environment(Shared.connectors)
+        .environment(Shared.library).environment(Shared.connection).environment(Shared.router).environment(Shared.connectors).environment(Shared.mailbox)
     }
   }
 }

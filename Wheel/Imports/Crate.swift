@@ -73,7 +73,7 @@ nonisolated struct Crate: Sendable {
   }
 
   /// Without what isn't part of the app, and without the folder it all sits in.
-  private func tidied() -> Crate {
+  func tidied() -> Crate {
     var files = files.filter { !Self.skips($0.key) }
     // A project somebody already built has the finished app in a folder of its own.
     for folder in ["dist/", "build/", "out/"] {

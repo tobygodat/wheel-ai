@@ -5,7 +5,9 @@ struct LibraryView: View {
   @Environment(Library.self) private var library
   @Environment(Connection.self) private var connection
   @Environment(Router.self) private var router
+  @Environment(Mailbox.self) private var mailbox
   @Environment(\.scenePhase) private var phase
+  @State private var maker = Hand.all
   @State private var request = ""
   @State private var connecting = false
   @State private var deleting: AppRecord?
@@ -16,12 +18,15 @@ struct LibraryView: View {
   var body: some View {
     @Bindable var router = router
     let making = library.jobs.values.filter(\.isNew).sorted { $0.id < $1.id }
+    let makers = Hand.list(library.apps), maker = makers.contains(maker) ? maker : Hand.all, isResting = router.opened == nil && router.direct == nil
     NavigationStack {
       ScrollView {
-        if library.apps.isEmpty && making.isEmpty { Empty(pick: { request = $0 }, bring: { router.delivery = .init() }) } else {
+        if makers.count > 1 { HandBar(makers: makers, chosen: maker) { choice in withAnimation(.snappy) { self.maker = choice } } }
+        if library.apps.isEmpty && making.isEmpty && mailbox.arriving == nil { Empty(pick: { request = $0 }, bring: { router.delivery = .init() }) } else {
           LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
             // One list, because a finished app takes the place of the job that made it, under the same id.
-            ForEach(making.map(Tile.job) + library.apps.map(Tile.app)) { tile in
+            if let page = mailbox.arriving { ArrivingCard(page: page, maker: mailbox.maker(of: page)) }
+            ForEach((maker == .all || maker == .here ? making.map(Tile.job) : []) + library.apps.filter(maker.made).map(Tile.app)) { tile in
               Button { router.opened = .init(id: tile.id) } label: {
                 switch tile {
                 case .job(let job): JobCard(job: job)
@@ -38,7 +43,7 @@ struct LibraryView: View {
                 }
               }
             }
-          }.padding(16)
+          }.padding(.horizontal, 16).padding(.bottom, 16).padding(.top, makers.count > 1 ? 4 : 16)
         }
       }
       .background(Color(uiColor: .systemGroupedBackground))
@@ -58,6 +63,13 @@ struct LibraryView: View {
       AppScreen(id: app.id).navigationTransition(.zoom(sourceID: app.id, in: cards))
     }
     .task(id: phase == .active && router.opened == nil) { if phase == .active, router.opened == nil { await library.refresh() } }
+    // Only while the library is what they're looking at, so nothing changes under an app they're using.
+    .task(id: phase == .active && isResting) {
+      guard phase == .active, isResting else { return }
+      mailbox.wake()
+      while !Task.isCancelled { await mailbox.collect(into: library); try? await Task.sleep(for: .seconds(5)) }
+    }
+    .animation(.smooth, value: mailbox.arriving)
     .sheet(isPresented: $connecting) { ConnectView() }
     .sheet(item: $router.delivery) { BringSheet(delivery: $0) }
     .sheet(item: $editingIcon) { IconSheet(id: $0.id) }
@@ -100,7 +112,7 @@ private struct AppCard: View {
       HStack {
         IconArt(symbol: app.symbol, tint: app.tint, choice: app.icon, picture: library.picture(of: app)).frame(width: 36, height: 36).clipShape(.rect(cornerRadius: 9, style: .continuous))
         Spacer()
-        if changing { ProgressView().controlSize(.small) }
+        if changing { ProgressView().controlSize(.small) } else if let origin = app.origin { Text(origin.agent).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
       }
       Spacer(minLength: 12)
       if app.glance.isEmpty {
@@ -111,8 +123,56 @@ private struct AppCard: View {
       }
     }.modifier(Card())
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel(app.glance.isEmpty ? app.name : "\(app.name), \(app.glance)")
+      .accessibilityLabel([app.name, app.glance, app.origin.map { "from \($0.agent)" } ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
       .accessibilityAddTraits(.isButton)
+  }
+}
+
+/// Who made an app: wheel.ai's own agent, or one that sent it here.
+private enum Hand: Hashable {
+  case all, here, agent(String)
+  var name: String { switch self { case .all: "All"; case .here: "Made Here"; case .agent(let name): name } }
+
+  func made(_ app: AppRecord) -> Bool { switch self { case .all: true; case .here: app.origin == nil; case .agent(let name): app.origin?.agent == name } }
+
+  /// Only the ones there's something from, and none if it all comes from one place.
+  static func list(_ apps: [AppRecord]) -> [Hand] {
+    let agents = Set(apps.compactMap { $0.origin?.agent }).sorted().map(Hand.agent), here = apps.contains { $0.origin == nil } ? [Hand.here] : []
+    return agents.isEmpty || agents.count + here.count < 2 ? [.all] : [.all] + here + agents
+  }
+}
+
+private struct HandBar: View {
+  let makers: [Hand], chosen: Hand
+  let choose: (Hand) -> Void
+
+  var body: some View {
+    ScrollView(.horizontal) {
+      HStack(spacing: 8) {
+        ForEach(makers, id: \.self) { maker in
+          let isChosen = maker == chosen
+          Button { choose(maker) } label: {
+            Text(maker.name).font(.subheadline.weight(.medium)).padding(.horizontal, 14).frame(minHeight: 34)
+              .foregroundStyle(isChosen ? Color(uiColor: .systemBackground) : .primary)
+              .background(Color(uiColor: isChosen ? .label : .secondarySystemGroupedBackground), in: .capsule)
+              .padding(.vertical, 5).contentShape(.rect)
+          }.buttonStyle(Dimming()).accessibilityAddTraits(isChosen ? .isSelected : [])
+        }
+      }.padding(.horizontal, 16)
+    }.scrollIndicators(.hidden).padding(.top, 4)
+  }
+}
+
+private struct ArrivingCard: View {
+  let page: Mailbox.Page
+  let maker: String?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Vessel(seed: page.name, lines: 60).frame(width: 48, height: 48)
+      Spacer(minLength: 0)
+      Text(page.title).font(.headline).lineLimit(2)
+      Text(maker.map { "Coming in from \($0)" } ?? "Coming in").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+    }.modifier(Card())
   }
 }
 

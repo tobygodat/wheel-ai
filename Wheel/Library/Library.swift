@@ -331,10 +331,46 @@ import SwiftUI
 
   /// Puts in an app somebody made elsewhere, or a newer version of one. Returns its id.
   func bring(_ brought: Importer.Brought, named file: String, over old: String? = nil) throws -> String {
+    if let old { cancel(old) }
+    return try bring(brought, request: file.isEmpty ? "Pasted in" : "Brought in \(file)", over: old)
+  }
+
+  private func bring(_ brought: Importer.Brought, request: String, over old: String?) throws -> String {
     let id = old ?? Self.newID()
-    if old != nil { cancel(id); forget(id) }
-    try add(brought.made, to: id, request: file.isEmpty ? "Pasted in" : "Brought in \(file)")
+    if old != nil { forget(id) }
+    try add(brought.made, to: id, request: request)
     return id
+  }
+
+  /// Puts in a page one of the person's agents sent, as a new version if it's one that came before. An app that was
+  /// changed here since stays the way it is, and the newer page becomes an app of its own. Returns false if it has to wait.
+  func receive(_ crate: Crate, page: String, seq: Int, from agent: String) async throws -> Bool {
+    let brought = try await Importer.run(crate, over: untouched(page).flatMap { code($0.id, $0.current) }.map { Source($0) }) { _ in }
+    // Trying it takes a few seconds, and they may have deleted, opened or changed it meanwhile.
+    guard wants(page) else { return true }
+    guard !isBusy(page: page) else { return false }
+    let old = untouched(page)?.id
+    let id = try bring(brought, request: old == nil ? "Made by \(agent)" : "Changed by \(agent)", over: old)
+    if var before = app(from: page), before.id != id { before.origin?.page = nil; save(before) }
+    guard var app = self[id] else { return true }
+    app.origin = Origin(agent: agent, page: page, seq: seq, landed: app.current)
+    save(app)
+    return true
+  }
+
+  private func app(from page: String) -> AppRecord? { apps.first { $0.origin?.page == page } }
+  /// Its app, if that's still the way it came.
+  private func untouched(_ page: String) -> AppRecord? { app(from: page).flatMap { $0.origin?.landed == $0.current ? $0 : nil } }
+  /// True while a newer one would land in the middle of something. One that was changed here isn't written over, so it can come any time.
+  func isBusy(page: String) -> Bool { untouched(page).map { running[$0.id] != nil || jobs[$0.id].map { $0.error == nil } ?? false } ?? false }
+  /// True if this one is already in the library, and only the server hasn't heard.
+  func has(page: String, seq: Int) -> Bool { app(from: page)?.origin.map { $0.seq >= seq } ?? false }
+
+  /// False for a page whose app the person deleted. Its agent may well go on working on it.
+  func wants(_ page: String) -> Bool { !unwanted.contains(page) }
+  private var unwanted: [String] {
+    get { (try? JSONDecoder().decode([String].self, from: Data(contentsOf: root.appending(path: "unwanted.json")))) ?? [] }
+    set { try? JSONEncoder().encode(Array(newValue.suffix(500))).write(to: root.appending(path: "unwanted.json"), options: .atomic) }
   }
 
   /// Takes back what the person allowed, because that was for the code it had until now.
@@ -807,6 +843,7 @@ import SwiftUI
 
   func delete(_ id: String) {
     cancel(id)
+    if let page = self[id]?.origin?.page { unwanted.append(page) }
     // An app that has read this one can still hold some of it, and with that whatever this one got from a service.
     let permission = AppRecord.reading(id), reach = reach(id)
     for var app in apps where app.sources.contains(permission) {
