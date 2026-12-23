@@ -79,12 +79,12 @@ struct PaceTests {
   }
 
   @Test func wordsCountDownAndOwnUpWhenItRunsOver() {
-    #expect([0, 12, 41, 62, 71].map { Pace().left(after: $0, .init()) } == ["About 30–70 sec left", "About 15–60 sec left", "Less than 30 sec left", "A few seconds left", "Taking longer than usual"])
+    #expect([0, 55, 111, 132, 141].map { Pace().left(after: $0, .init()) } == ["About 1–3 min left", "About 15–85 sec left", "Less than 30 sec left", "A few seconds left", "Taking longer than usual"])
     #expect(Pace.words(70, 145) == "About 1–3 min left" && Pace.words(118, 119) == "About 1–2 min left" && Pace.words(20, 21) == "About 20–25 sec left")
   }
 
   @Test func aSlowAgentGetsMoreTimeWhateverTheClockSays() {
-    let slow = Maker.Progress(began: true, writing: true, letters: 3_000, speed: 50), fast = Maker.Progress(began: true, writing: true, letters: 6_500, speed: 200)
+    let slow = Maker.Progress(began: true, writing: true, letters: 16_000, speed: 50), fast = Maker.Progress(began: true, writing: true, letters: 20_000, speed: 200)
     #expect(Pace().left(after: 65, slow) == "About 1–3 min left")
     #expect(Pace().left(after: 65, fast) == "Less than 20 sec left")
     #expect(Pace().left(after: 65, .init(began: true, letters: 9_000, speed: 50, checking: true)) == "A few seconds left")

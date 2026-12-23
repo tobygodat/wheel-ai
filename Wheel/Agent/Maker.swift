@@ -48,7 +48,7 @@ nonisolated struct Maker {
         }
       }
       messages.append(Message(role: .assistant, text: text, raw: raw))
-      guard let (note, code) = Self.split(text) else {
+      guard let (note, code) = Self.split(text, over: last?.code ?? job.code) else {
         if let service = Self.block("connect", in: text) { throw AgentError.needs(service.body.trimmingCharacters(in: .whitespacesAndNewlines), service.note) }
         if looks < 3, let wanted = Self.block("look", in: text) {
           looks += 1
@@ -60,7 +60,7 @@ nonisolated struct Maker {
         attempt += 1
         // No code at all means the agent had something to say instead, such as a question.
         if attempt == 2 && !text.contains("```") && !text.isEmpty { throw AgentError.server(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        messages.append(Message(role: .user, text: "I couldn't find the app in that reply. Send the complete file in one ```js block."))
+        messages.append(Message(role: .user, text: "I couldn't find the app in that reply. Send the whole script in one ```js block."))
         continue
       }
       attempt += 1
@@ -73,7 +73,7 @@ nonisolated struct Maker {
       last = made
       status.checking = false; status.fixing = checked.problems.count
       await progress(status)
-      messages.append(Message(role: .user, text: "I tried the app and hit these problems:\n" + checked.problems.map { "- \($0)" }.joined(separator: "\n") + "\n\nFix the causes and send the complete file again."))
+      messages.append(Message(role: .user, text: "I tried the app and hit these problems:\n" + checked.problems.map { "- \($0)" }.joined(separator: "\n") + "\n\nFix the causes and send every block that changes, each one complete."))
     }
     // Something that draws but has a broken corner is still worth handing over.
     if let last, !last.checked.name.isEmpty { return last }
@@ -128,7 +128,7 @@ nonisolated struct Maker {
 
   static func opening(_ job: Job) -> String {
     guard let code = job.code else { return job.request }
-    var parts = ["This is the app now:\n\n```js\n\(code)\n```"]
+    var parts = ["This is the app now:\n\n\(Source(code).fenced)"]
     if let state = job.state { parts.append("The person's saved data\(state.count > 4_000 ? ", cut short" : ""):\n\n```json\n\(state.prefix(4_000))\n```") }
     if !job.earlier.isEmpty { parts.append("What they asked for before, oldest first:\n" + job.earlier.map { "- \($0)" }.joined(separator: "\n")) }
     if let arranged = job.arranged { parts.append("They arranged some of it by hand, and the phone puts that on top of your code:\n\(arranged)") }
@@ -138,13 +138,20 @@ nonisolated struct Maker {
   }
 
   /// Splits a reply into what to tell the person and the code. If there are several blocks, the last whole app wins.
-  /// The sketch never counts, even when the reply was cut off after it.
-  static func split(_ reply: String) -> (note: String, code: String)? {
+  /// The sketch never counts, even when the reply was cut off after it. A script or page that isn't in the reply
+  /// stays as it is in `old`.
+  static func split(_ reply: String, over old: String? = nil) -> (note: String, code: String)? {
     let lines = reply.components(separatedBy: "\n")
     let fences = lines.indices.filter { lines[$0].hasPrefix("```") }
-    let blocks = stride(from: 0, to: fences.count - 1, by: 2).filter { !lines[fences[$0]].hasPrefix("```sketch") }
-      .map { lines[(fences[$0] + 1)..<fences[$0 + 1]].joined(separator: "\n") }
-    guard let code = blocks.last(where: { $0.contains("app(") }) else { return nil }
-    return (lines[..<fences[0]].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), code)
+    var source = old.map(Source.init) ?? Source(script: ""), found = false
+    for i in stride(from: 0, to: fences.count - 1, by: 2) where !lines[fences[i]].hasPrefix("```sketch") {
+      let body = lines[(fences[i] + 1)..<fences[i + 1]].joined(separator: "\n")
+      if let page = Source.page(lines[fences[i]]) { source.pages[page] = body; found = true }
+      else if body.contains("app(") { source.script = body; found = true }
+    }
+    guard found, !source.script.isEmpty else { return nil }
+    // A page the script no longer names is gone.
+    source.pages = source.pages.filter { source.script.contains($0.key) }
+    return (lines[..<fences[0]].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), source.text)
   }
 }

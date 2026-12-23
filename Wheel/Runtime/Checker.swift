@@ -26,26 +26,32 @@ nonisolated enum Checker {
   /// Something the agent looked at while making the app, as "linear/list_issues".
   struct Look: Sendable { var tool: String; var arguments: JSON; var text: String }
 
+  /// Once as a stranger would open it, and once with the data already on the phone.
   @concurrent static func check(code: String, state: String?, props: Props = Props()) async -> Checked {
-    var result = Checked()
-    // Once as a stranger would open it, once with the data already on the phone.
-    for data in state == nil ? [nil] : [nil, state] {
-      let desk = Desk(props), label = data == nil ? "" : "With the person's saved data: "
-      do {
-        let engine = try Engine(code: code, host: desk.host)
-        let first = try engine.start(state: data)
-        let info = try engine.info()
-        result.name = info["name"]?.string ?? ""
-        result.symbol = info["symbol"]?.string ?? ""
-        result.color = info["color"]?.string ?? ""
-        try desk.answer(engine)
-        result.problems += try (engine.rehearse() + desk.complaints).map { label + $0 }
-        if data == nil { result.problems += symbolProblems(in: first, icon: result.symbol) + offlineProblems(code) }
-      } catch {
-        result.problems.append(label + error.localizedDescription)
-      }
-    }
+    async let saved = state == nil ? nil : attempt(code, state: state, props)
+    var result = await attempt(code, state: nil, props)
+    // What goes wrong both times is worth saying once.
+    if let saved = await saved { result.problems += saved.problems.filter { !result.problems.contains($0) }.map { "With the person's saved data: " + $0 } }
     if result.name.isEmpty && result.problems.isEmpty { result.problems.append("app({...}) needs a name.") }
+    return result
+  }
+
+  @concurrent private static func attempt(_ code: String, state: String?, _ props: Props) async -> Checked {
+    var result = Checked()
+    let desk = Desk(props)
+    do {
+      let engine = try Engine(code: code, host: desk.host)
+      let first = try engine.start(state: state)
+      let info = try engine.info()
+      result.name = info["name"]?.string ?? ""
+      result.symbol = info["symbol"]?.string ?? ""
+      result.color = info["color"]?.string ?? ""
+      try desk.answer(engine)
+      let rehearsal = try engine.rehearse()
+      let pages = rehearsal.pages.isEmpty ? [] : await PageCheck.problems(rehearsal.pages, code: code, engine: engine) { try desk.answer(engine) }
+      result.problems = rehearsal.problems + desk.complaints + pages
+      if state == nil { result.problems += Theme(info["theme"]).problems + symbolProblems(in: first, icon: result.symbol) + offlineProblems(code) }
+    } catch { result.problems.append(error.localizedDescription) }
     var seen = Set<String>()
     result.problems = result.problems.filter { seen.insert($0).inserted }
     return result

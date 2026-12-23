@@ -77,7 +77,7 @@ struct AppScreen: View {
   private func running(_ app: MiniApp, _ tree: Node, _ record: AppRecord) -> some View {
     VStack(spacing: 0) {
       Group { if tree.kind == "Tabs" { TabsView(node: tree) } else { StackView(root: tree, stack: "root") } }
-        .environment(app).tint(app.tint)
+        .environment(app).tint(app.tint).preferredColorScheme(app.theme.scheme)
         .environment(\.hostButton, app.arranging ? nil : AnyView(hostButton(record, library.jobs[id])))
         .environment(\.hostAction, AnyView(Button("Done") { withAnimation(.smooth) { app.arranging = false } }.fontWeight(.semibold)))
       if app.arranging {
@@ -88,7 +88,7 @@ struct AppScreen: View {
       }
     }
       // Neither a game's drags nor pulling down to refresh should swipe the app away.
-      .interactiveDismissDisabled(app.arranging || tree.contains { $0.kind == "Canvas" || $0.handles("refresh") })
+      .interactiveDismissDisabled(app.arranging || tree.contains { ["Canvas", "Page"].contains($0.kind) || $0.handles("refresh") })
       // `initial`, because an app can ask something the moment it opens.
       .onChange(of: app.question?.id, initial: true) { if let question = app.question { Task { await Overlay.ask(question, in: app) } } }
       .onChange(of: app.sharing, initial: true) { if let text = app.sharing { app.sharing = nil; Task { await Overlay.share(text) } } }

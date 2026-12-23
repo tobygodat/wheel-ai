@@ -2,20 +2,20 @@
 // network, no files. `__host` is the only way out, and Swift decides what each call may do.
 (function (g) {
   "use strict";
-  const host = g.__host;
-  delete g.__host;
+  const host = g.__host, common = g.__common;
+  delete g.__host; delete g.__common;
 
   const CONTAINERS = ["VStack", "HStack", "ZStack", "Grid"];
   const LAZY = ["Link", "Sheet"];
   const KINDS = [
     ...CONTAINERS, ...LAZY,
     "Screen", "Tabs", "Tab", "Section", "Row", "Card", "Spacer", "Divider",
-    "Text", "Icon", "Countdown", "Progress", "Ring", "Chart", "Canvas",
+    "Text", "Icon", "Countdown", "Progress", "Ring", "Chart", "Canvas", "Page",
     "Button", "Menu", "TextField", "TextArea", "Toggle", "Slider", "Stepper", "Picker", "DatePicker", "ColorPicker",
   ];
   const ALIASES = { onTap: "tap", onPress: "tap", action: "tap", onChange: "change", onSubmit: "submit", onDelete: "remove", onClose: "close", label: "text", title: "text", icon: "symbol" };
 
-  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null;
+  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [];
 
   const isNode = (x) => x !== null && typeof x === "object" && x.__node === true;
 
@@ -27,13 +27,14 @@
       if (Array.isArray(a)) return a.forEach(add);
       if (isNode(a)) return n.kids.push(a);
       if (typeof a === "function") { n.props[LAZY.includes(kind) ? "to" : "tap"] = a; return; }
-      if (typeof a === "object") { for (const k in a) n.props[ALIASES[k] ?? k] = a[k]; return; }
+      if (typeof a === "object") { for (const k in a) n.props[kind === "Page" ? k : ALIASES[k] ?? k] = a[k]; return; }
       if (CONTAINERS.includes(kind)) n.kids.push(node("Text", [a]));
       else words.push(String(a));
     };
     args.forEach(add);
     if (words.length && n.props.text === undefined) n.props.text = words.shift();
     if (words.length && n.props.detail === undefined) n.props.detail = words.shift();
+    if (kind === "Page") n.props.part ??= n.props.text;
     return n;
   }
   for (const kind of KINDS) g[kind] = (...args) => node(kind, args);
@@ -128,30 +129,9 @@
   };
   g.every = (seconds, fn) => timer(seconds, true, fn);
   g.after = (seconds, fn) => timer(seconds, false, fn);
-  g.now = () => Date.now();
+  Object.assign(g, common);
   // The rehearsal repeats the same taps many times, and the things they make need the same ids every time.
   g.uid = () => nextId === null ? Math.random().toString(36).slice(2, 10) : "new" + nextId++;
-  g.day = (when = Date.now()) => {
-    const d = new Date(when);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  };
-  // "2026-12-22" alone would be read as UTC and land on the day before in the Americas.
-  const date = (x) => new Date(typeof x === "string" && /^\d{4}-\d\d-\d\d$/.test(x) ? x + "T00:00" : x);
-  const STYLES = {
-    short: { month: "short", day: "numeric" }, medium: { month: "short", day: "numeric", year: "numeric" },
-    long: { weekday: "long", month: "long", day: "numeric" }, weekday: { weekday: "short" }, month: { month: "long", year: "numeric" },
-    time: { hour: "numeric", minute: "2-digit" }, full: { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" },
-  };
-  g.fmt = {
-    number: (n, digits = 0) => Number(n).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits }),
-    money: (n, currency = "USD") => Number(n).toLocaleString(undefined, { style: "currency", currency }),
-    percent: (n, digits = 0) => Number(n).toLocaleString(undefined, { style: "percent", maximumFractionDigits: digits }),
-    date: (x, style = "short") => date(x).toLocaleString(undefined, STYLES[style] ?? STYLES.short),
-    duration: (seconds) => {
-      const s = Math.max(0, Math.round(seconds)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
-      return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0");
-    },
-  };
 
   // MARK: What Swift calls
 
@@ -165,7 +145,7 @@
     },
     // Just the line for the library, without opening the app.
     glance(text) { load(text); return glance() ?? ""; },
-    info: () => JSON.stringify({ name: String(def?.name ?? ""), symbol: String(def?.icon?.symbol ?? ""), color: String(def?.icon?.color ?? "") }),
+    info: () => JSON.stringify({ name: String(def?.name ?? ""), symbol: String(def?.icon?.symbol ?? ""), color: String(def?.icon?.color ?? ""), theme: def?.theme ?? {} }),
     call(id, arg) {
       const fn = handlers[id];
       if (fn) settle(fn(arg === undefined ? undefined : JSON.parse(arg)));
@@ -198,9 +178,10 @@
     },
     // Opens every link and sheet and works every control once, nearest first, each from the same starting
     // point. Running out of time then only costs the controls that are furthest in.
-    // Returns the errors, so the agent hears about a broken button before the user does.
+    // Returns the errors, so the agent hears about a broken button before the user does, and every page it
+    // came across, so those can be tried too.
     rehearse() {
-      const start = JSON.stringify(state), look = JSON.stringify(ui), problems = new Set(), end = Date.now() + 2000;
+      const start = JSON.stringify(state), look = JSON.stringify(ui), problems = new Set(), end = Date.now() + 2000, pages = new Map();
       const reset = () => { state = JSON.parse(start); ui = JSON.parse(look); open = new Set(); timers = {}; };
       // Draws before the first step, because a button works on the data it was drawn with.
       const replay = (trail) => { reset(); nextId = 0; commit(); trail.forEach((step) => step()); };
@@ -219,6 +200,12 @@
           if (attempt(what, () => { replay(trail); step(); }) && trail.length < 4) queue.push([...trail, step]);
         };
         for (const n of all) {
+          if (n.kind === "Page") {
+            // The first of its kind, then a few with other data in them.
+            const key = JSON.stringify([n.props.text, n.props.data]);
+            if (!pages.has(key) && [...pages.values()].filter((p) => p.name === n.props.text).length < 3) pages.set(key, { id: n.id, name: n.props.text ?? "", trail });
+            continue;
+          }
           if (n.kind === "Button" && n.props.disabled) continue;
           const name = `${n.kind}${n.props.text ? ` "${n.props.text}"` : ""}`;
           for (const event of n.on) {
@@ -234,7 +221,11 @@
       while (queue.length && Date.now() < end) explore(queue.shift());
       reset();
       nextId = null;
-      return JSON.stringify([...problems].slice(0, 12));
+      const found = [...pages.values()];
+      visits = found.map((p) => () => { replay(p.trail); return commit(); });
+      return JSON.stringify({ problems: [...problems].slice(0, 12), pages: found.map(({ id, name }) => ({ id, name })) });
     },
+    // Goes back to where the rehearsal found a page, ready to be used from there.
+    visit: (i) => visits[i](),
   });
 })(globalThis);

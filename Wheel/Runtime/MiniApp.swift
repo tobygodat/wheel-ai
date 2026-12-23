@@ -13,6 +13,7 @@ import SwiftUI
   private(set) var question: Question?
   var sharing: String?
   var tint: Color
+  private(set) var theme = Theme()
 
   /// What the person set by hand, on top of what the code draws.
   private(set) var arrangement: Arrangement
@@ -38,6 +39,9 @@ import SwiftUI
   }
 
   @ObservationIgnored private var engine: Engine?
+  /// The web pages on its screens, by element. They stay loaded while something covers them.
+  @ObservationIgnored private var pages: [String: PageHost] = [:]
+  @ObservationIgnored private var source: Source
   /// The screens as the code drew them.
   @ObservationIgnored private var drawn: Commit?
   @ObservationIgnored private var state: String?
@@ -57,7 +61,7 @@ import SwiftUI
   init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false,
        save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in }, failed: @escaping (Problem) -> Void = { _ in },
        keep: @escaping (Arrangement) -> Void = { _ in }) {
-    self.code = code; self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
+    self.code = code; source = Source(code); self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
     self.save = save; self.allow = allow; self.failed = failed; self.keep = keep
     self.arrangement = arrangement; self.isSketch = isSketch; arranging = isSketch
     load()
@@ -66,6 +70,7 @@ import SwiftUI
   /// Swaps in new code and keeps the data.
   func replace(code: String) {
     self.code = code
+    source = Source(code)
     paths = [:]
     withAnimation(.smooth) { load() }
   }
@@ -78,11 +83,11 @@ import SwiftUI
   func close() {
     timers.values.forEach { $0.cancel() }
     timers = [:]
+    pages = [:]
   }
 
   private func load() {
-    timers.values.forEach { $0.cancel() }
-    timers = [:]
+    close()
     waiting = []
     question = nil
     problem = nil
@@ -91,6 +96,7 @@ import SwiftUI
     do {
       let engine = try Engine(code: code, host: host())
       self.engine = engine
+      theme = Theme(try engine.info()["theme"])
       apply(try engine.start(state: state))
     } catch { stop(error) }
   }
@@ -100,6 +106,29 @@ import SwiftUI
     lastTap = .now
     perform(animated: animated) { try $0.call(node.id + ":" + event, arg) }
   }
+
+  // MARK: Pages
+
+  /// The web page an element shows. Nil if the code doesn't have it, as in a sketch.
+  func page(_ node: Node) -> PageHost? {
+    let name = node.string("text") ?? "", id = node.id
+    if let page = pages[id], page.name == name { return page }
+    guard let html = source.pages[name] else { return nil }
+    let page = PageHost(name: name, html: html, data: node["data"] ?? .null, theme: theme.css(tint: tint))
+    page.send = { [weak self] name, value, tapped in
+      if tapped { self?.lastTap = .now }
+      self?.perform { try $0.call(id + ":" + name, value) }
+    }
+    page.leave = { [weak self] in self?.lastTap = .now; self?.leave(for: $0) }
+    page.failed = { [weak self] in self?.stop($0) }
+    pages[id] = page
+    return page
+  }
+
+  func color(_ value: JSON?) -> Color? { Palette.color(value, tint: tint, theme: theme) }
+  var ink: Color { theme.color("text") ?? .primary }
+  var card: Color { theme.color("card") ?? Color(uiColor: .secondarySystemGroupedBackground) }
+  var background: Color { theme.color("background") ?? Color(uiColor: .systemGroupedBackground) }
 
   /// Pull to refresh. The spinner stays until everything the app asked for has arrived.
   func refresh(_ node: Node) async {
@@ -184,6 +213,10 @@ import SwiftUI
     let tree = arrangement.applied(to: drawn.tree, arranging: arranging), screens = drawn.screens.mapValues { arrangement.applied(to: $0, arranging: arranging) }
     if self.tree != tree { self.tree = tree }
     if self.screens != screens { self.screens = screens }
+    if !pages.isEmpty {
+      let here = Set(([tree] + screens.values).flatMap { $0.all("Page").map(\.id) })
+      pages = pages.filter { here.contains($0.key) }
+    }
   }
 
   func arrange(_ change: (inout Arrangement) -> Void) {

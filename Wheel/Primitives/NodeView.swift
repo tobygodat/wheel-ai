@@ -33,6 +33,7 @@ struct NodeView: View {
     case "Ring": RingView(node: node)
     case "Chart": ChartView(node: node)
     case "Canvas": CanvasView(node: node)
+    case "Page": PageView(node: node)
     case "Button": ButtonView(node: node)
     case "Menu": MenuView(node: node)
     case "TextField", "TextArea": FieldView(node: node)
@@ -64,7 +65,7 @@ private struct TextView: View {
     let text = node.string("text") ?? ""
     Text(node.flag("markdown") ? (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text) : AttributedString(text))
       .font(Palette.font(node)).monospacedDigit()
-      .foregroundStyle(Palette.color(node["color"], tint: app.tint) ?? .primary)
+      .foregroundStyle(app.color(node["color"]) ?? app.ink)
       .strikethrough(node.flag("strike"))
       .lineLimit(node.number("lines").map { Int($0) })
       .multilineTextAlignment(node.string("align") == "center" ? .center : node.string("align") == "trailing" ? .trailing : .leading)
@@ -78,7 +79,7 @@ private struct SymbolView: View {
   var body: some View {
     Image(systemName: node.string("symbol") ?? node.string("text") ?? "questionmark")
       .font(node["size"] == nil && node["style"] == nil ? .body : Palette.font(node))
-      .foregroundStyle(Palette.color(node["color"], tint: app.tint) ?? app.tint)
+      .foregroundStyle(app.color(node["color"]) ?? app.tint)
       .contentTransition(.symbolEffect(.replace))
       .accessibilityHidden(node.string("text") == nil)
   }
@@ -86,6 +87,7 @@ private struct SymbolView: View {
 
 private struct CardView: View {
   let node: Node
+  @Environment(MiniApp.self) private var app
   var body: some View {
     VStack(alignment: Palette.horizontal(node.string("align")), spacing: node.number("gap") ?? 8) {
       if let title = node.string("text") { Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary) }
@@ -93,7 +95,7 @@ private struct CardView: View {
     }
     .padding(16)
     .frame(maxWidth: .infinity, alignment: Alignment(horizontal: Palette.horizontal(node.string("align")), vertical: .center))
-    .background(node["bg"] == nil ? Color(uiColor: .secondarySystemGroupedBackground) : .clear, in: .rect(cornerRadius: 22, style: .continuous))
+    .background(node["bg"] == nil ? app.card : .clear, in: .rect(cornerRadius: 22, style: .continuous))
   }
 }
 
@@ -109,7 +111,7 @@ private struct CountdownView: View {
       else { Text(timerInterval: (since ?? .now)...Date.distantFuture, countsDown: false) }
     }
     .font(Palette.font(node)).monospacedDigit()
-    .foregroundStyle(Palette.color(node["color"], tint: app.tint) ?? .primary)
+    .foregroundStyle(app.color(node["color"]) ?? app.ink)
     .multilineTextAlignment(.center)
   }
 }
@@ -118,7 +120,7 @@ private struct MeterView: View {
   let node: Node
   @Environment(MiniApp.self) private var app
   var body: some View {
-    let color = Palette.color(node["color"], tint: app.tint) ?? app.tint
+    let color = app.color(node["color"]) ?? app.tint
     if let value = node.number("value") {
       ProgressView(value: min(max(value / (node.number("max") ?? 1), 0), 1)) { if let text = node.string("text") { Text(text).font(.subheadline) } }.tint(color)
     } else { ProgressView(node.string("text") ?? "").tint(color) }
@@ -130,7 +132,7 @@ private struct RingView: View {
   @Environment(MiniApp.self) private var app
   var body: some View {
     let size = node.number("size") ?? 160, line = node.number("line") ?? size * 0.1
-    let color = Palette.color(node["color"], tint: app.tint) ?? app.tint
+    let color = app.color(node["color"]) ?? app.tint
     let part = min(max((node.number("value") ?? 0) / (node.number("max") ?? 1), 0), 1), scale = node.number(Node.scaleMark) ?? 1
     ZStack {
       Circle().stroke(color.opacity(0.16), lineWidth: line)
@@ -161,7 +163,12 @@ private struct SectionView: View {
           guard let first = from.first else { return }
           app.send(node, "move", .object(["from": .number(Double(first)), "to": .number(Double(to > first ? to - 1 : to))]))
         } : nil)
-    } header: { if let text = node.string("text") { Text(text) } } footer: { if let text = node.string("footer") { Text(text) } }
+    } header: { label("text") } footer: { label("footer") }
+  }
+
+  /// The system already greys these out, unless the app has its own color for words.
+  @ViewBuilder private func label(_ key: String) -> some View {
+    if let text = node.string(key) { if app.theme.text == nil { Text(text) } else { Text(text).foregroundStyle(.secondary) } }
   }
 }
 
@@ -192,7 +199,7 @@ struct RowView: View {
     let text = node.string("text"), detail = node.string("detail")
     HStack(spacing: 12) {
       if let symbol = node.string("symbol") {
-        Image(systemName: symbol).foregroundStyle(Palette.color(node["color"], tint: app.tint) ?? app.tint)
+        Image(systemName: symbol).foregroundStyle(app.color(node["color"]) ?? app.tint)
           .frame(width: 26).contentTransition(.symbolEffect(.replace))
       }
       if let text {
@@ -215,7 +222,7 @@ private struct ButtonView: View {
   @Environment(MiniApp.self) private var app
 
   var body: some View {
-    let role: ButtonRole? = node.flag("destructive") ? .destructive : nil
+    let role: ButtonRole? = node.flag("destructive") ? .destructive : nil, tint = app.color(node["color"]) ?? (role == nil ? app.tint : .red)
     let button = Button(role: role) { app.send(node, "tap") } label: {
       if !node.kids.isEmpty { VStack { Kids(node.kids) } }
       else if let text = node.string("text"), let symbol = node.string("symbol") {
@@ -223,16 +230,23 @@ private struct ButtonView: View {
       } else if let symbol = node.string("symbol") { Image(systemName: symbol) }
       else { Text(node.string("text") ?? "").contentTransition(.numericText()) }
     }
-    .tint(Palette.color(node["color"], tint: app.tint) ?? (role == nil ? app.tint : .red))
+    .tint(tint)
     .disabled(node.flag("disabled"))
-    let wide: CGFloat? = node.flag("wide") ? .infinity : nil
-    switch node.string("style") {
-    case "main": button.buttonStyle(.borderedProminent).buttonSizing(wide == nil ? .fitted : .flexible).controlSize(.large)
-    case "soft": button.buttonStyle(.bordered).buttonSizing(wide == nil ? .fitted : .flexible).controlSize(.large)
-    case "glass": button.buttonStyle(.glass).buttonSizing(wide == nil ? .fitted : .flexible).controlSize(.large)
-    case "plain": button.buttonStyle(Dimming())
-    default: button
+    let wide: CGFloat? = node.flag("wide") ? .infinity : nil, style = node.string("style")
+    let styled = Group {
+      switch style {
+      case "main": button.buttonStyle(.borderedProminent).buttonSizing(wide == nil ? .fitted : .flexible).controlSize(.large)
+      case "soft": button.buttonStyle(.bordered).buttonSizing(wide == nil ? .fitted : .flexible).controlSize(.large)
+      case "glass": button.buttonStyle(.glass).buttonSizing(wide == nil ? .fitted : .flexible).controlSize(.large)
+      case "plain": button.buttonStyle(Dimming())
+      default: button
+      }
     }
+    // The app's color for words would otherwise cover the color a button gives its own.
+    if style == "plain" || style == "glass" || app.theme.text == nil && (style != "main" || node.flag("disabled")) { styled }
+    else if node.flag("disabled") { styled.foregroundStyle(.tertiary) }
+    else if style == "main" { styled.foregroundStyle(Palette.label(on: tint)) }
+    else { styled.foregroundStyle(.tint) }
   }
 }
 
@@ -281,7 +295,7 @@ private struct ToggleView: View {
   let node: Node
   @Environment(MiniApp.self) private var app
   var body: some View {
-    Toggle(node.string("text") ?? "", isOn: Binding { node.flag("value") } set: { app.send(node, "change", .bool($0)) }).tint(Palette.color(node["color"], tint: app.tint) ?? .green)
+    Toggle(node.string("text") ?? "", isOn: Binding { node.flag("value") } set: { app.send(node, "change", .bool($0)) }).tint(app.color(node["color"]) ?? .green)
   }
 }
 
@@ -293,7 +307,7 @@ private struct SliderView: View {
     let value = Binding { min(max(node.number("value") ?? low, low), high) } set: { app.send(node, "change", .number($0), animated: false) }
     Group {
       if let step = node.number("step"), step > 0 { Slider(value: value, in: low...high, step: step) } else { Slider(value: value, in: low...high) }
-    }.tint(Palette.color(node["color"], tint: app.tint) ?? app.tint)
+    }.tint(app.color(node["color"]) ?? app.tint)
   }
 }
 
@@ -358,7 +372,7 @@ private struct ColorView: View {
   let node: Node
   @Environment(MiniApp.self) private var app
   var body: some View {
-    ColorPicker(node.string("text") ?? "", selection: Binding { Palette.color(node["value"], tint: app.tint) ?? .blue } set: { color in
+    ColorPicker(node.string("text") ?? "", selection: Binding { app.color(node["value"]) ?? .blue } set: { color in
       let c = color.resolve(in: EnvironmentValues())
       let hex = [c.red, c.green, c.blue].map { String(format: "%02X", Int(min(max($0, 0), 1) * 255)) }.joined()
       app.send(node, "change", .string("#" + hex))

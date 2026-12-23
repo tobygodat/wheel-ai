@@ -58,7 +58,7 @@ struct ThrowView: View {
           Button("Use as Icon", action: apply).buttonStyle(.borderedProminent)
         }
       }
-      .buttonSizing(.flexible).controlSize(.large).tint(Palette.names[potter.glaze])
+      .buttonSizing(.flexible).controlSize(.large).tint(Palette.tint(potter.glaze))
       if potter.step == .fired {
         Button("Start Over") { potter.startOver() }.font(.subheadline).tint(.secondary).frame(minHeight: 44)
       }

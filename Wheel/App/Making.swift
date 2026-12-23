@@ -85,7 +85,7 @@ struct Making: View {
     .interactiveDismissDisabled()
   }
 
-  private var tint: Color { Palette.names[color ?? ""] ?? .gray }
+  private var tint: Color { Palette.tint(color ?? "") ?? .gray }
   private var down: some View { Button("All Apps", systemImage: "chevron.down", action: leave).tint(.primary) }
   private var sides: some View {
     Picker("Work on", selection: Binding { side } set: { job.touched = true; turn(to: $0) }) {

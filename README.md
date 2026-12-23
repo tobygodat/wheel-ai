@@ -2,22 +2,30 @@
 
 # wheel.ai
 
-An iPhone app that makes other apps. Connect an agent, say what you want, and it appears as a native app with its own data, versions and Home Screen icon.
+An iPhone app that makes other apps. Connect an agent, say what you want, and it appears as an app with its own look, data, versions and Home Screen icon.
 
-![A tasks app asking to read a service, listing what is due today, asking to change something, and a task ticked off](assets/tasks.png)
+![A globe with pins on six places, a restaurant bill split between four friends, a Spanish flash card turned over, and a shelf of plants with two that need water](assets/apps.png)
 
-Claude Opus 5.6 wrote this one from "Show my tasks due today and let me tick them off". The task service behind it is a test one.
+Claude Opus 5.6 wrote these from one line each: "a 3D globe I can spin with pins on the places I've been", "Split a bill with friends", "flash cards for learning Spanish words", "Help me remember to water my plants". The data in them is made up.
 
 ## How it works
 
-The agent writes one JavaScript file. It describes an app's state and which controls to show, using 31 primitives: lists, sheets, fields, charts, a canvas and so on. Each app runs in its own JavaScriptCore engine with no web view. [`Wheel/Primitives`](Wheel/Primitives) turns what it returns into real SwiftUI controls.
+The agent has two materials, and most apps mix them:
+
+- **Native controls.** A JavaScript file describes the app's state and what to show, using 32 primitives: lists, sheets, fields, charts, a canvas and so on. It runs in its own JavaScriptCore engine, and [`Wheel/Primitives`](Wheel/Primitives) turns what it returns into real SwiftUI controls.
+- **Pages.** For the part that makes an app what it is, the agent writes HTML, CSS and JavaScript, as free as any web page. A page sits among the native controls or fills the screen. It gets its data from the script and sends back what the person does.
+
+Each app also has a theme, so its native lists and sheets match its pages in light and dark.
+
+A page can't reach the network, keep anything, or open a link without a tap. Its only way out is a message to the app's own script, which has to ask the person before it loads anything. The one exception is code libraries such as three.js. wheel.ai fetches those from cdnjs itself, only from addresses written out in the page, and keeps them on the phone.
 
 | Folder | What it does |
 | --- | --- |
 | `Wheel/Agent` | Connects to Claude, ChatGPT or any OpenAI-compatible server, and turns a request into code |
-| `Wheel/Resources` | `prompt.md` is everything the agent is told. `prelude.js` is the runtime its code runs on |
-| `Wheel/Runtime` | Runs an app, stops endless loops, and tries every control on new code before you see it |
-| `Wheel/Primitives` | Draws the primitives |
+| `Wheel/Resources` | `prompt.md` is everything the agent is told. `prelude.js` is the runtime its code runs on, and `page.js` the one for pages |
+| `Wheel/Runtime` | Runs an app, stops endless loops, and tries the controls on new code before you see it |
+| `Wheel/Primitives` | Draws the primitives, and applies the theme |
+| `Wheel/Pages` | Shows pages, keeps them off the network, and measures and tries each one before you see it |
 | `Wheel/Arrange` | Lets you rearrange an app by hand, and lays that over whatever code the agent writes |
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
 | `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
@@ -28,7 +36,7 @@ To add a primitive, name it in `prelude.js`, draw it in `NodeView.swift` and des
 
 ## While it's being made
 
-A new app takes about half a minute to a minute. The agent sends a rough sketch of the first screen ahead of the code, so there are three things to do meanwhile.
+A new app takes about one to two and a half minutes. The agent sends a rough sketch of the first screen ahead of the code, so there are three things to do meanwhile.
 
 - **Layout.** Move, hide, rename and restyle the sketched parts, or ask for a change to one. It all carries over to the finished app, and later versions keep it. You can do the same to any app from its menu, under Arrange.
 - **Icons.** Choose from 49 symbols and seven background colors, or tap **Pick for me** for a random symbol. This leaves the app’s colors alone. **Use Original** brings back the symbol from the app’s code.
@@ -50,6 +58,10 @@ Apps can use the services you connect: Linear, Notion, Todoist, Airtable and nin
 - **Changing.** Each tool that can change something asks once more, and only runs right after you tap.
 - **Your agent.** It can look at a few real items while it writes an app, if you allow it for that service. Those items go to the agent's company.
 
+![A tasks app asking to read a service, listing what is due today, asking to change something, and a task ticked off](assets/tasks.png)
+
+Claude Opus 5.6 wrote this one from "Show my tasks due today and let me tick them off". The task service behind it is a test one.
+
 You can take any of these back from the app's menu under Permissions, or under Connectors.
 
 To add a service to the list, give it a line in `Connector.known`. It has to let apps register themselves with a `http://127.0.0.1` return address.
@@ -62,7 +74,7 @@ xcodegen
 open Wheel.xcodeproj
 ```
 
-Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include five apps written by Claude Opus 5.6 from one-line requests, and a pretend service for the connectors.
+Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include eight apps written by Claude Opus 5.6 from one-line requests, a pretend service for the connectors, and a page that tries 37 ways to reach the network.
 
 To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator builds without a team, and iOS 26 hides shortcuts from apps like that.
 
@@ -76,7 +88,8 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - Apps don't run in the background, so nothing updates until you open one.
 - Apps can't use photos, the camera, location or notifications yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen.
-- Games have no parts to arrange, so they get Icons and Pottery.
+- Games have no parts to arrange, so they get Icons and Pottery. A page counts as one part.
+- A page that uses a code library needs a connection the first time, while the app is being made.
 
 ## License
 

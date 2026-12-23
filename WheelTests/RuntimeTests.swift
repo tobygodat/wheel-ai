@@ -3,7 +3,7 @@ import Testing
 @testable import Wheel
 
 /// Apps written by Claude Opus 5.6 from `prompt.md`, saved exactly as they came back.
-nonisolated let fixtures = ["brick", "focus", "lifts", "plants", "split"]
+nonisolated let fixtures = ["brick", "cards", "drums", "focus", "lifts", "plants", "snake", "split"]
 func fixture(_ name: String) throws -> String {
   try String(contentsOf: #require(Bundle(for: Marker.self).url(forResource: name, withExtension: "js", subdirectory: "Fixtures")), encoding: .utf8)
 }
@@ -190,7 +190,7 @@ struct RuntimeTests {
   }
 }
 
-func until(_ test: () -> Bool) async throws {
-  for _ in 0..<200 where !test() { try await Task.sleep(for: .milliseconds(10)) }
+func until(within seconds: Int = 2, _ test: () -> Bool) async throws {
+  for _ in 0..<seconds * 100 where !test() { try await Task.sleep(for: .milliseconds(10)) }
   try #require(test())
 }

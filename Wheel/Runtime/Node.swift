@@ -62,6 +62,8 @@ nonisolated struct Node: Decodable, Equatable, Identifiable, Sendable {
   func points(_ name: String) -> CGFloat? { number(name).map { CGFloat($0) } }
   func flag(_ name: String) -> Bool { props[name]?.bool ?? false }
   func handles(_ event: String) -> Bool { on.contains(event) }
+  /// Every element of a kind in here, wherever it is.
+  func all(_ kind: String) -> [Node] { (self.kind == kind ? [self] : []) + (kids + slots.values.joined()).flatMap { $0.all(kind) } }
 }
 
 /// What the JavaScript side hands back after anything runs.
@@ -72,6 +74,13 @@ nonisolated struct Commit: Decodable, Sendable {
   var state: String?
   /// One line for the library, such as "5 of 8 glasses".
   var glance: String?
+}
+
+/// What came out of trying every control: what broke, and each web page that turned up.
+nonisolated struct Rehearsal: Decodable, Sendable {
+  struct Page: Decodable, Sendable { var id: String; var name: String }
+  var problems: [String]
+  var pages: [Page]
 }
 
 nonisolated struct Problem: Error, Equatable, Sendable, LocalizedError {

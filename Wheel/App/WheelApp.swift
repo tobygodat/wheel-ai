@@ -46,6 +46,7 @@ struct RootView: View {
     Group {
       if let id = router.direct { AppScreen(id: id).id(id).transition(.opacity) } else { LibraryView().transition(.opacity) }
     }
+    .task { PageHost.prepare() }
     // Siri, Spotlight and Shortcuts only learn about new apps when told.
     .onChange(of: library.apps.map { MiniAppEntity.Appearance($0) }, initial: true) { WheelShortcuts.updateAppShortcutParameters() }
   }
