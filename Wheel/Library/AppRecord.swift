@@ -53,6 +53,8 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
 
   /// What was already wrong with an app when it was brought in, so the agent isn't sent after it by every small change.
   var flaws: [String]?
+  /// Set if one of the person's agents made it somewhere else and sent it here.
+  var origin: Origin?
   /// Set while it's used together with other phones.
   var seat: Seat?
   /// True for an app that another phone shares. Only that phone changes its code.
@@ -69,7 +71,7 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var icon: IconChoice { chosenIcon ?? (pot == nil ? .original : .pot) }
 
   // Everything added since build 1 is optional, because the apps already on a phone don't have it.
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, flaws, seat, allowed = "allowedSites" }
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, used, flaws, seat, origin, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {

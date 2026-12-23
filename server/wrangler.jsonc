@@ -1,0 +1,15 @@
+{
+  "name": "wheel-ai",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  // The hook for agents on a computer, and the script that installs it.
+  "assets": { "directory": "public" },
+  // Where it's reached. Sign-ins are only good for this address.
+  "vars": { "ORIGIN": "https://wheel-ai.tobygodat.workers.dev" },
+  "durable_objects": { "bindings": [{ "name": "INBOX", "class_name": "Inbox" }, { "name": "CODE", "class_name": "Code" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Inbox", "Code"] }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "ratelimits": [{ "name": "TRIES", "namespace_id": "7301", "simple": { "limit": 20, "period": 60 } }, { "name": "VISITS", "namespace_id": "7302", "simple": { "limit": 100, "period": 60 } }],
+  "observability": { "enabled": true }
+}
