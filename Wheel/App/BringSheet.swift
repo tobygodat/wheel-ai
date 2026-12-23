@@ -81,6 +81,9 @@ struct BringSheet: View {
       } footer: {
         Text(delivery.over == nil ? "A web page, a zip, or React code. It runs here the way it did there, and your agent can change it." : "What you've saved in it stays, and you can go back to the version you have now. It has to ask again before it uses anything of yours.")
       }
+      if delivery.over == nil {
+        Section { NavigationLink("Pages from Your Agents") { MailboxView() } } footer: { Text("Connect Claude, Grok Bot, Muse, Dots or another agent once, and what it makes comes in by itself.") }
+      }
       Section {
         VStack(alignment: .leading, spacing: 10) {
           Text(Self.request)

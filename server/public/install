@@ -1,0 +1,13 @@
+#!/bin/sh
+# Has an agent on this computer send the pages it makes to wheel.ai. Run it with the code from your iPhone:
+#   curl -fsSL https://wheel-ai.tobygodat.workers.dev/install | sh -s -- XXXX-XXXX
+# It keeps one script and its own files in ~/.wheel-ai, and adds a hook to that agent's settings.
+set -eu
+server="${WHEEL_SERVER:-https://wheel-ai.tobygodat.workers.dev}"
+home="${WHEEL_HOME:-$HOME/.wheel-ai}"
+command -v node >/dev/null || { echo "This needs Node.js: https://nodejs.org" >&2; exit 1; }
+mkdir -p "$home"
+chmod 700 "$home"
+curl -fsSL "$server/hook.mjs" -o "$home/hook.new"
+mv "$home/hook.new" "$home/hook.mjs"
+WHEEL_SERVER="$server" exec node "$home/hook.mjs" connect "$@"

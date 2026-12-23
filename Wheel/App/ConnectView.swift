@@ -4,6 +4,7 @@ import SwiftUI
 struct ConnectView: View {
   @Environment(Connection.self) private var connection
   @Environment(Connectors.self) private var connectors
+  @Environment(Mailbox.self) private var mailbox
   @Environment(\.dismiss) private var dismiss
   @State private var models: [Connection.Model] = []
   @State private var error: String?
@@ -14,6 +15,7 @@ struct ConnectView: View {
       List {
         if let saved = connection.saved { connected(saved) } else { choices }
         Section { NavigationLink { ConnectorsView() } label: { LabeledContent("Connectors") { if !connectors.all.isEmpty { Text(connectors.all.count.formatted()) } } } } footer: { Text("Let your apps use Linear, Notion, Todoist and others.") }
+        Section { NavigationLink { MailboxView() } label: { LabeledContent("Pages from Your Agents") { if !mailbox.senders.isEmpty { Text(mailbox.senders.count.formatted()) } } } } footer: { Text("What Claude, Grok Bot, Muse, Dots and others make for you turns up here too.") }
       }
         .navigationTitle(connection.saved == nil ? "Connect an agent" : "Agent").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -28,7 +30,7 @@ struct ConnectView: View {
       NavigationLink { KeyForm(kind: .openAI, done: { dismiss() }) } label: { row("OpenAI", "Uses an API key, billed by OpenAI") {} }
       NavigationLink { KeyForm(kind: .other, done: { dismiss() }) } label: { row("Something else", "Any server that speaks the OpenAI chat format") {} }
     } footer: {
-      Text("Your agent writes the apps. It gets what you ask for and, when you change an app, that app's code and saved data. Sign-ins stay in this phone's Keychain. wheel.ai has no server.")
+      Text("Your agent writes the apps. It gets what you ask for and, when you change an app, that app's code and saved data. All of that goes straight there from this phone, and sign-ins stay in its Keychain.")
     }
   }
 

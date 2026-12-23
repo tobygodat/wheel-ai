@@ -27,6 +27,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | `Wheel/Primitives` | Draws the primitives, and applies the theme |
 | `Wheel/Pages` | Shows pages, keeps them off the network, and measures and tries each one before you see it |
 | `Wheel/Imports` | Brings in web apps made elsewhere: unpacks them, builds React code, and stands in for what a browser or Claude would give them |
+| `Wheel/Mailbox` | Collects the pages your agents make elsewhere |
 | `Wheel/Look` | Takes pictures of a new app for the agent to judge, and lets you circle what you want changed |
 | `Wheel/Arrange` | Lets you rearrange an app by hand, and lays that over whatever code the agent writes |
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
@@ -35,6 +36,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | `Wheel/Sharing` | Sends an app to another phone, and keeps the phones that use one together in step |
 | `Wheel/Reminders` | Sends the notifications apps ask for, on time and with the apps closed |
 | `Wheel/HomeScreen` | Lets Shortcuts open an app directly, which is how icons work |
+| `server` | Where those pages wait for the phone: a Cloudflare Worker with an MCP server, and the hook for agents on a computer |
 
 To add a primitive, name it in `prelude.js`, draw it in `NodeView.swift` and describe it in `prompt.md`.
 
@@ -89,6 +91,24 @@ A link isn't enough, because Claude doesn't give other apps the page behind it.
 
 It's somebody else's code, so it's held to the same rules as any page here. It can't reach the network by itself, or see your other apps and services. If it has data from a service your agent isn't allowed to look at, it can't ask the agent anything.
 
+## Pages from your agents
+
+Connect Claude, Grok Bot, Muse, Dots or another agent once, and the pages they make for you turn up here by themselves. Each app says who made it, and the row at the top of the library shows only what came from one of them.
+
+![The list of agents to connect, a packing list coming in from Muse, and the library showing only what Muse made](assets/agents.png)
+
+Open **Agent**, then **Pages from Your Agents**, and pick one:
+
+- **Agents in the cloud** get an address to add as an [MCP](https://modelcontextprotocol.io) server. A page opens to sign in, and you type the code your phone shows. An agent that can't open a page, such as Muse, gets a token instead.
+- **Claude Code, Codex and Grok Build** get one command to run on your computer. It needs Node.js, on a Mac or Linux. It adds a hook that sends each artifact when it's published, and each web page the agent writes at the end of its turn, if the page works by itself. The files of a website you're building stay where they are. Add `--artifacts-only` to the end of the command to leave out the web pages. Codex asks you to allow a new hook first, under `/hooks`.
+
+The hook sends pages without the agent having to think of it. Over MCP it's up to the agent. The server asks it to save everything it makes for you, and wheel.ai shows a line to add to the agent's own instructions so it's more likely to.
+
+- **Changes.** When the agent changes a page, the app gets a new version and your data stays. It waits until you've closed the app. If you've changed the app here since, yours is left alone and the new page comes in as a separate app. If you deleted it, it stays deleted.
+- **What it's allowed.** The same as [any app you bring in](#bringing-in-an-app). It starts with no permissions, and a new version has to ask again.
+- **What the agents see.** Nothing on your phone. Each can list the names of the pages it sent, add more, and replace its own.
+- **Where the pages go.** They wait on wheel.ai's server until you next open the library. Then they're deleted there, or after 30 days if you don't. The names stay, so the agent can find a page it wants to change, until you remove that agent. The pages aren't encrypted in a way that keeps them from whoever runs the server. There are no accounts: your phone makes up a key, and that's the only way into its inbox.
+
 ## When something breaks
 
 wheel.ai tries every button before you see an app. Then a pretend person uses it for a month, on a pretend clock, which takes about a second. They fill in forms, change their mind, leave it for a week, and lose the connection now and then. That finds what one try of each button can't: a list that breaks once it's empty, or a weight that drifts each time you switch units. What's broken goes back to the agent. What's only odd, such as a button that never does anything, it gets asked about once.
@@ -103,7 +123,7 @@ Ask for one ("remind me the morning before each bill") and the app lists what it
 
 ## Connectors
 
-Apps can use the services you connect: Linear, Notion, Todoist, Airtable and nine others, or any remote [MCP](https://modelcontextprotocol.io) server by address. You sign in on the service's own page. The sign-in stays in the phone's Keychain, and there is no wheel.ai server.
+Apps can use the services you connect: Linear, Notion, Todoist, Airtable and nine others, or any remote [MCP](https://modelcontextprotocol.io) server by address. You sign in on the service's own page. The sign-in stays in the phone's Keychain, and nothing goes through a wheel.ai server.
 
 - **Reading.** An app asks once per service, then loads when you open it or pull down.
 - **Changing.** Each tool that can change something asks once more, and only runs right after you tap.
@@ -151,6 +171,16 @@ open Wheel.xcodeproj
 
 Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include eight apps written by Claude Opus 5.6 from one-line requests, a pretend service for the connectors, and a page that tries 37 ways to reach the network, once as the agent's and once as one that was brought in. One needs the simulator's own keyboard, so turn off **I/O > Keyboard > Connect Hardware Keyboard**.
 
+The server has its own tests, which run it on your computer and play the phone, the agents and the hook:
+
+```sh
+cd server
+npm install
+npm test
+```
+
+To run your own, put its address in `server/wrangler.jsonc`, the two files in `server/public` and `Mailbox.server`, then `npm run deploy`. To try the app against `npm run dev`, set `mailbox.server` in a debug build's defaults.
+
 To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator builds without a team, and iOS 26 hides shortcuts from apps like that.
 
 ## Limits
@@ -160,7 +190,8 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - iOS has no way for an app to add icons itself. The person adds each one from Shortcuts, in three steps shown in the app.
 - GitHub, Slack, Google, Figma and Asana only accept apps they have approved, so they aren't in the list. Zapier reaches many of them.
 - Some services don't label which tools only read. Their tools are treated as changes, so they need a tap each time.
-- Apps don't run in the background, so nothing updates until you open one.
+- Apps don't run in the background, so nothing updates until you open one. Pages from your agents also come in only while wheel.ai is open.
+- A page has to be under 15 MB to come from an agent. One an agent writes out over MCP has to be under 4 MB, and it can upload a larger one if it can run commands. Up to 100 pages from each agent can wait for you. After that the hook keeps new ones on your computer for up to 30 days and tries again, but other agents are told there's no room. ChatGPT's help pages list custom MCP servers only for Business, Enterprise and Edu plans, and Dots use the same plugins. Of the agents in the list, only Claude Code has been tried with the real thing.
 - Apps can't use photos, the camera or location yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen. It starts again when you come back, even if wheel.ai quit in between. If wheel.ai quits three times while making the same app, it stops and asks you.
 - Using an app together only works between phones that are near each other or on the same Wi-Fi.

@@ -7,6 +7,7 @@ enum Shared {
   static let library = Library(connectors: connectors, reminders: reminders, agent: { connection.agent })
   static let connection = Connection()
   static let router = Router()
+  static let mailbox = Mailbox()
 }
 
 @main struct WheelApp: App {
@@ -16,7 +17,7 @@ enum Shared {
   var body: some Scene {
     WindowGroup {
       RootView()
-        .environment(Shared.library).environment(Shared.connection).environment(Shared.router).environment(Shared.connectors)
+        .environment(Shared.library).environment(Shared.connection).environment(Shared.router).environment(Shared.connectors).environment(Shared.mailbox)
     }
   }
 }
