@@ -11,9 +11,10 @@ import SwiftUI
   @Observable final class Job: Identifiable {
     let id: String
     let request: String
-    let isNew: Bool
-    /// The error this change is meant to fix, kept so a second try mentions it too.
+    fileprivate(set) var isNew: Bool
+    /// The error this change is meant to fix, and what was on screen, kept so a second try mentions them too.
     let problem: Problem?
+    fileprivate var view: Picture?
     let began = Date.now
     /// How this usually goes, for saying how long is left.
     fileprivate(set) var pace = Pace()
@@ -21,6 +22,17 @@ import SwiftUI
     var error: String?
     /// A service to connect before trying again.
     var needs: String?
+    /// False for an agent that can't be shown pictures.
+    let sees: Bool
+    /// A version that works, there for the taking while the agent looks it over.
+    fileprivate(set) var passed: Maker.Made?
+    fileprivate(set) var passedAt: Date?
+    /// That version, once the person has it.
+    fileprivate var taken: Maker.Made?
+    /// True once they have what they asked for, and only the look is still being worked on.
+    var isExtra: Bool { taken != nil }
+    /// The length of its longest reply before the looking over, for telling how long the next app takes.
+    fileprivate var letters = 0
     /// The parts it should end up with: from the sketch, or from the code before the change.
     fileprivate(set) var plan: [String] = []
     fileprivate(set) var sketch: Sketch?
@@ -35,7 +47,7 @@ import SwiftUI
     fileprivate var steady = true
     fileprivate var read: String?
     @ObservationIgnored fileprivate(set) var task: Task<Void, Never>?
-    init(id: String, request: String, isNew: Bool, problem: Problem? = nil) { self.id = id; self.request = request; self.isNew = isNew; self.problem = problem }
+    init(id: String, request: String, isNew: Bool, sees: Bool = false, problem: Problem? = nil) { self.id = id; self.request = request; self.isNew = isNew; self.sees = sees; self.problem = problem }
   }
 
   struct Bench {
@@ -71,32 +83,34 @@ import SwiftUI
   /// Starts a new app and returns its id straight away, so there is somewhere to watch it take shape.
   func make(_ request: String, with agent: any Agent) -> String {
     let id = UUID().uuidString.prefix(8).lowercased()
-    start(Job(id: id, request: request, isNew: true), Maker.Job(request: request), agent)
+    start(Job(id: id, request: request, isNew: true, sees: agent.sees), Maker.Job(request: request), agent)
     return id
   }
 
-  func change(_ id: String, _ request: String, problem: Problem? = nil, with agent: any Agent) {
+  /// `view` is a picture of what the person has in front of them, for the agent.
+  func change(_ id: String, _ request: String, problem: Problem? = nil, view: Picture? = nil, with agent: any Agent) {
     guard let app = self[id] else { return }
-    let job = Job(id: id, request: request, isNew: false, problem: problem), code = code(id, app.current)
+    let job = Job(id: id, request: request, isNew: false, sees: agent.sees, problem: problem), code = code(id, app.current)
     job.plan = Reader.parts(in: Substring(Source(code ?? "").script))
-    start(job, Maker.Job(request: request, code: code, state: state(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: app.arrangement?.brief), agent)
+    start(job, Maker.Job(request: request, code: code, state: state(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: app.arrangement?.brief, view: view), agent)
+    job.view = view
   }
 
   func retry(_ job: Job, with agent: any Agent) {
     if job.isNew {
-      let again = Job(id: job.id, request: job.request, isNew: true)
+      let again = Job(id: job.id, request: job.request, isNew: true, sees: agent.sees)
       (again.bench, again.sketch, again.plan, again.touched) = (job.bench, job.sketch, job.plan, job.touched)
       again.potter = job.potter
       start(again, Maker.Job(request: job.request), agent)
     } else {
-      change(job.id, job.request, problem: job.problem, with: agent)
+      change(job.id, job.request, problem: job.problem, view: job.view, with: agent)
       jobs[job.id]?.bench.asks = job.bench.asks
     }
   }
 
   /// Asks for a change, or keeps it for later if this app is still being worked on.
   func ask(_ id: String, _ request: String, with agent: any Agent) {
-    if let job = jobs[id], job.error == nil { job.bench.asks.append(request) } else { change(id, request, with: agent) }
+    if let job = jobs[id], job.error == nil, job.taken == nil { job.bench.asks.append(request) } else { change(id, request, with: agent) }
   }
 
   func cancel(_ id: String) { jobs.removeValue(forKey: id)?.task?.cancel() }
@@ -109,18 +123,25 @@ import SwiftUI
     // iOS allows about half a minute after the person leaves. It quits the app if this isn't given back in time.
     var time = UIBackgroundTaskIdentifier.invalid
     let giveBack: @MainActor @Sendable () -> Void = { UIApplication.shared.endBackgroundTask(time); time = .invalid }
-    time = UIApplication.shared.beginBackgroundTask(expirationHandler: giveBack)
+    time = UIApplication.shared.beginBackgroundTask {
+      // Looking it over may never finish now, so what works is kept.
+      if self.jobs[job.id] === job { self.take(job.id) }
+      giveBack()
+    }
     job.task = Task {
       defer { giveBack() }
       do {
         await connectors?.refresh()
-        let maker = Maker(agent: agent, connectors: (connectors?.all ?? []).filter { !$0.signedOut }) { [connectors] service, tool, arguments in
+        var maker = Maker(agent: agent, connectors: (connectors?.all ?? []).filter { !$0.signedOut }) { [connectors] service, tool, arguments in
           try await connectors?.look(service, tool, arguments, for: agent.company) ?? ""
         }
+        maker.shoot = { made in await self.sit(job, made, work) }
         let made = try await maker.make(work) { progress in await self.follow(job, progress) }
         guard !Task.isCancelled else { return }
-        if job.steady { Pace.record(seconds: Date.now.timeIntervalSince(job.began), letters: job.progress.letters, pace) }
-        try add(made, to: job.id, request: job.request)
+        if job.steady { Pace.record(seconds: (job.passedAt ?? .now).timeIntervalSince(job.began), letters: job.letters, sitting: job.passedAt.map { Date.now.timeIntervalSince($0) }, pace) }
+        if let taken = job.taken {
+          if made.code != taken.code { try add(.init(code: made.code, note: made.retouched ?? "", checked: made.checked), to: job.id, request: "Touch-ups after seeing it", gently: true) }
+        } else { try add(made, to: job.id, request: job.request) }
         job.finished = true
         jobs[job.id] = nil
         if !job.bench.asks.isEmpty { change(job.id, job.bench.asks.joined(separator: "\n"), with: agent) }
@@ -133,8 +154,32 @@ import SwiftUI
     }
   }
 
+  /// Has the new version's pictures taken, looking the way it will on this phone.
+  private func sit(_ job: Job, _ made: Maker.Made, _ work: Maker.Job) async -> [Picture] {
+    if job.taken == nil { job.passed = made }
+    if job.passedAt == nil { job.passedAt = .now }
+    // Someone who asked for a change is in the app, waiting for it.
+    if !job.isNew { take(job.id) }
+    let (code, resets) = Arrangement.resets(in: made.code)
+    var arrangement = (job.isNew ? job.bench.arrangement : self[job.id]?.arrangement) ?? Arrangement()
+    arrangement.forget(resets)
+    let tint = Palette.tint(arrangement.color?.over(made.checked.color) ?? made.checked.color) ?? .gray
+    // Someone who has been using it won't see its first screen again.
+    return await Camera.shoot(code, fresh: work.state == nil || made.checked.used == nil ? made.checked.fresh : nil, used: made.checked.used, look: .init(tint: tint, arrangement: arrangement))
+  }
+
+  /// Hands over the version that works without waiting for the agent to finish looking. What it improves is offered later, as the next version.
+  func take(_ id: String) {
+    guard let job = jobs[id], let made = job.passed else { return }
+    job.passed = nil
+    do { try add(made, to: id, request: job.request) } catch { log.error("Taking \(id) early failed: \(error.localizedDescription)"); return }
+    job.taken = made
+    job.isNew = false
+  }
+
   private func follow(_ job: Job, _ progress: Maker.Progress) {
     job.progress = progress
+    if progress.sitting == nil { job.letters = max(job.letters, progress.letters) }
     if progress.looking { job.steady = false }
     guard job.isNew, let code = progress.sketch, job.read != code else { return }
     job.read = code
@@ -145,7 +190,8 @@ import SwiftUI
     }
   }
 
-  func add(_ made: Maker.Made, to id: String, request: String) throws {
+  /// `gently` leaves an open app as it is until the person wants the new version.
+  func add(_ made: Maker.Made, to id: String, request: String, gently: Bool = false) throws {
     var app = self[id] ?? AppRecord(id: id, name: "", symbol: "", color: "")
     let version = AppRecord.Version(id: (app.versions.map(\.id).max() ?? 0) + 1, request: request, note: made.note, date: .now, from: app.current)
     app.versions.append(version)
@@ -167,7 +213,7 @@ import SwiftUI
       if let icon = bench?.icon { app.fired = app.color; hang(icon, for: id) }
     }
     save(app)
-    if let app = self[id], let open = running[id] { open.tint = app.tint; open.wear(app.arrangement ?? .init()); open.replace(code: code) }
+    if let app = self[id], let open = running[id] { open.tint = app.tint; open.wear(app.arrangement ?? .init()); gently ? open.offer(code: code) : open.replace(code: code) }
     if running[id] == nil { Task { await refresh() } }
   }
 

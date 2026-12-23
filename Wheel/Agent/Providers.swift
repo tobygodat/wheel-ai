@@ -18,7 +18,7 @@ nonisolated struct Claude: Agent {
       // If the model declines something harmless, Anthropic retries it on another one in the same call.
       "fallbacks": .string("default"),
       "system": .array([.object(["type": .string("text"), "text": .string(system), "cache_control": .object(["type": .string("ephemeral")])])]),
-      "messages": .array(messages.map { .object(["role": .string($0.role.rawValue), "content": $0.raw ?? .string($0.text)]) }),
+      "messages": .array(messages.map { .object(["role": .string($0.role.rawValue), "content": $0.raw ?? Self.content($0)]) }),
     ])
     let request = EventStream.request(base.appending(path: "v1/messages"), headers: Self.headers(key).merging(["anthropic-beta": "server-side-fallback-2026-07-01"]) { $1 }, body: body)
     let blocks = Mutex(Blocks())
@@ -42,6 +42,14 @@ nonisolated struct Claude: Agent {
       }
       return false
     }
+  }
+
+  private static func content(_ message: Message) -> JSON {
+    guard !message.pictures.isEmpty else { return .string(message.text) }
+    func words(_ text: String) -> JSON { .object(["type": .string("text"), "text": .string(text)]) }
+    return .array(message.pictures.flatMap {
+      [words($0.title + ":"), .object(["type": .string("image"), "source": .object(["type": .string("base64"), "media_type": .string("image/jpeg"), "data": .string($0.jpeg.base64EncodedString())])])]
+    } + [words(message.text)])
   }
 
   /// Rebuilds the content blocks from the stream, so thinking goes back exactly as it came.
@@ -69,7 +77,7 @@ nonisolated struct OpenAI: Agent {
     // ChatGPT plan usage needs `store: false` and `stream: true`, and rejects a token limit.
     let body: JSON = .object([
       "model": .string(model), "store": .bool(false), "stream": .bool(true), "instructions": .string(system),
-      "input": .array(messages.map { .object(["role": .string($0.role.rawValue), "content": .string($0.text)]) }),
+      "input": .array(messages.map { .object(["role": .string($0.role.rawValue), "content": Self.content($0)]) }),
     ])
     return AsyncThrowingStream { out in
       let task = Task {
@@ -81,6 +89,12 @@ nonisolated struct OpenAI: Agent {
       }
       out.onTermination = { _ in task.cancel() }
     }
+  }
+
+  private static func content(_ message: Message) -> JSON {
+    guard !message.pictures.isEmpty else { return .string(message.text) }
+    func words(_ text: String) -> JSON { .object(["type": .string("input_text"), "text": .string(text)]) }
+    return .array(message.pictures.flatMap { [words($0.title + ":"), .object(["type": .string("input_image"), "image_url": .string($0.address)])] } + [words(message.text)])
   }
 
   private static let handle: @Sendable (JSON, AsyncThrowingStream<Piece, Error>.Continuation) throws -> Bool = { event, out in
@@ -105,8 +119,20 @@ nonisolated struct Compatible: Agent {
   /// Up to and including the version, such as https://openrouter.ai/api/v1
   var base: URL
 
+  /// Models that turned pictures down since wheel.ai was opened.
+  private static let blind = Mutex<Set<String>>([])
+  private var name: String { "\(base) \(model)" }
+  var sees: Bool { !Self.blind.withLock { $0.contains(name) } }
+  func shut() { Self.blind.withLock { _ = $0.insert(name) } }
+
+  private static func content(_ message: Message) -> JSON {
+    guard !message.pictures.isEmpty else { return .string(message.text) }
+    func words(_ text: String) -> JSON { .object(["type": .string("text"), "text": .string(text)]) }
+    return .array(message.pictures.flatMap { [words($0.title + ":"), .object(["type": .string("image_url"), "image_url": .object(["url": .string($0.address)])])] } + [words(message.text)])
+  }
+
   func reply(system: String, messages: [Message]) -> AsyncThrowingStream<Piece, Error> {
-    let turns = [JSON.object(["role": .string("system"), "content": .string(system)])] + messages.map { .object(["role": .string($0.role.rawValue), "content": .string($0.text)]) }
+    let turns = [JSON.object(["role": .string("system"), "content": .string(system)])] + messages.map { .object(["role": .string($0.role.rawValue), "content": Self.content($0)]) }
     let body: JSON = .object(["model": .string(model), "stream": .bool(true), "messages": .array(turns)])
     let request = EventStream.request(base.appending(path: "chat/completions"), headers: key.isEmpty ? [:] : ["Authorization": "Bearer \(key)"], body: body)
     return pieces(from: request) { event, out in

@@ -26,6 +26,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | `Wheel/Runtime` | Runs an app, stops endless loops, and tries the controls on new code before you see it |
 | `Wheel/Primitives` | Draws the primitives, and applies the theme |
 | `Wheel/Pages` | Shows pages, keeps them off the network, and measures and tries each one before you see it |
+| `Wheel/Look` | Takes pictures of a new app for the agent to judge, and lets you circle what you want changed |
 | `Wheel/Arrange` | Lets you rearrange an app by hand, and lays that over whatever code the agent writes |
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
 | `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
@@ -37,7 +38,7 @@ To add a primitive, name it in `prelude.js`, draw it in `NodeView.swift` and des
 
 ## While it's being made
 
-A new app takes about one to two and a half minutes. The agent sends a rough sketch of the first screen ahead of the code, so there are three things to do meanwhile.
+A new app takes about one and a half to two and a half minutes. The agent sends a rough sketch of the first screen ahead of the code, so there are three things to do meanwhile.
 
 - **Layout.** Move, hide, rename and restyle the sketched parts, or ask for a change to one. It all carries over to the finished app, and later versions keep it. You can do the same to any app from its menu, under Arrange. The menu is behind the small handle on the right edge: pull it in or tap it.
 - **Icons.** Choose from 49 symbols and seven background colors, or tap **Pick for me** for a random symbol. This leaves the app’s colors alone. **Use Original** brings back the symbol from the app’s code.
@@ -50,6 +51,22 @@ To change an icon later, hold an app in the library or open its menu and choose 
 ![A clay pot being shaped, the same pot glazed blue and fired, the sketch of a coffee app with its button moved to the top, and the finished app in the same order and color](assets/making.png)
 
 The time left comes from how fast the agent is writing and how long its other apps have been.
+
+## Looking it over
+
+Code that runs can still look wrong, and the agent can't tell from the code. So once a new app works, wheel.ai takes pictures of its real screens: in use, scrolled to the end, in the dark, each kind of screen it opens, and the first time it's opened. The agent looks at them, fixes what's off, and gets one more look to see whether the fixes came out right.
+
+![A trivia scoreboard whose longest team name is cut off, the same one after the agent saw that, the leader circled with a finger, and the leader with a crown and how far ahead they are](assets/looking.png)
+
+You can swipe through the same pictures under **App** while it does. **Open Now** takes the app as it is. Anything the agent improves after that waits behind a **Show** button, so nothing moves while you're using it.
+
+The pictures go to the agent's company. For a new app they show data the agent made up, and none of it ends up in your app. For a change they show your own data, which the agent already gets with the code. An agent that can't see pictures skips all this.
+
+## Changing an app
+
+Choose **Change this app** from the menu. The screen you were on shrinks into a card above the keyboard, and you can draw on it to show what you mean. Tap the card for more room.
+
+The agent sends only the lines that change, so you don't wait for the whole app to be written again. The change goes in as soon as it works, on the screen you're on, and your data stays. Then the agent looks at how it came out, the same way as for a new app.
 
 ## Reminders
 
@@ -79,7 +96,7 @@ xcodegen
 open Wheel.xcodeproj
 ```
 
-Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include eight apps written by Claude Opus 5.6 from one-line requests, a pretend service for the connectors, and a page that tries 37 ways to reach the network.
+Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. They include eight apps written by Claude Opus 5.6 from one-line requests, a pretend service for the connectors, and a page that tries 37 ways to reach the network. One needs the simulator's own keyboard, so turn off **I/O > Keyboard > Connect Hardware Keyboard**.
 
 To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator builds without a team, and iOS 26 hides shortcuts from apps like that.
 
@@ -91,7 +108,7 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - GitHub, Slack, Google, Figma and Asana only accept apps they have approved, so they aren't in the list. Zapier reaches many of them.
 - Some services don't label which tools only read. Their tools are treated as changes, so they need a tap each time.
 - Apps don't run in the background, so nothing updates until you open one.
-- Apps can't use photos, the camera, location or notifications yet. They can read from the web once the person allows a site.
+- Apps can't use photos, the camera or location yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen.
 - Games have no parts to arrange, so they get Icons and Pottery. A page counts as one part.
 - A page that uses a code library needs a connection the first time, while the app is being made.

@@ -1,10 +1,18 @@
-import Foundation
+import UIKit
 
 /// A model the person has connected. One method: read the conversation, stream back text.
 nonisolated protocol Agent: Sendable {
   /// Where the conversation goes, for telling the person.
   var company: String { get }
+  /// Whether it can be shown pictures. Not every model can.
+  var sees: Bool { get }
+  /// It turned a message with pictures down, so don't send it any more of them.
+  func shut()
   func reply(system: String, messages: [Message]) -> AsyncThrowingStream<Piece, Error>
+}
+nonisolated extension Agent {
+  var sees: Bool { true }
+  func shut() {}
 }
 
 nonisolated struct Message: Sendable {
@@ -13,6 +21,22 @@ nonisolated struct Message: Sendable {
   var text: String
   /// The provider's own record of an assistant turn, sent back word for word when there is one.
   var raw: JSON?
+  /// Shown ahead of the text, each under its title.
+  var pictures: [Picture] = []
+}
+
+/// A picture of a screen, for the agent to look at.
+nonisolated struct Picture: Identifiable, Equatable, Sendable {
+  let id = UUID()
+  var title: String
+  var jpeg: Data
+
+  init(title: String, jpeg: Data) { self.title = title; self.jpeg = jpeg }
+  init?(title: String, image: UIImage) {
+    guard let jpeg = image.jpegData(compressionQuality: 0.85) else { return nil }
+    self.init(title: title, jpeg: jpeg)
+  }
+  var address: String { "data:image/jpeg;base64,\(jpeg.base64EncodedString())" }
 }
 
 nonisolated enum Piece: Sendable {

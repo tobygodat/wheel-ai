@@ -29,10 +29,11 @@ struct StackView: View {
 
 struct TabsView: View {
   let node: Node
+  @Environment(MiniApp.self) private var app
   var body: some View {
-    TabView {
+    TabView(selection: Binding { node.kids.first { $0.id == app.tab }?.id ?? node.kids.first?.id ?? "" } set: { app.tab = $0 }) {
       ForEach(node.kids) { tab in
-        Tab(tab.string("text") ?? "", systemImage: tab.string("symbol") ?? "circle") {
+        Tab(tab.string("text") ?? "", systemImage: tab.string("symbol") ?? "circle", value: tab.id) {
           StackView(root: tab.kids.first { $0.kind == "Screen" } ?? tab, stack: tab.id)
         }
       }
@@ -77,6 +78,9 @@ struct ScreenView: View {
             .background { if fades { fade } }
         }
       }
+      // A keyboard that's up while pictures are taken belongs to something else on the screen.
+      .ignoresSafeArea(app.isPosing ? .keyboard : [], edges: .bottom)
+      .background { if app.isPosing { app.background.ignoresSafeArea() } }
       .sheet(item: Binding { sheets.first { app.screens[$0.id] != nil } } set: { if $0 == nil, let open = sheets.first(where: { app.screens[$0.id] != nil }) { app.send(open, "close") } }) { sheet in
         if let screen = app.screens[sheet.id] {
           StackView(root: screen, stack: sheet.id)

@@ -33,7 +33,7 @@ struct SketchTests {
   }
 
   @Test func theSketchDrawsAndNamesWhatTheAppHas() async throws {
-    let (_, code) = try #require(Maker.split(try reply()))
+    let (_, code, _) = try #require(Maker.split(try reply()))
     var reader = Reader()
     _ = reader.add(try reply())
     let drawn = try #require(reader.sketch), sketch = try #require(await Sketch.read(drawn))

@@ -11,25 +11,32 @@ struct AppScreen: View {
   @State private var app: MiniApp?
   @State private var sheet: Sheet?
   @State private var wish = ""
+  /// The screen as it was when they asked for a change, for pointing at.
+  @State private var shot: UIImage?
   /// What the agent said it changed, shown for a moment once the change is in.
   @State private var news: String?
   @State private var failed = false
 
   /// The new app being watched. If the person is busy with it when it's done, it stays until they open it.
   @State private var watched: Library.Job?
+  @State private var front = Opening.Front()
+  @State private var opening: Opening.Still?
 
   enum Sheet: Identifiable { case change, versions, permissions, place, connect, icon; var id: Self { self } }
 
   var body: some View {
     let job = library.jobs[id], record = library[id]
-    let making = watched.flatMap { record == nil && job != nil || record != nil && $0.touched ? $0 : nil }
+    let making = watched.flatMap { record == nil && job != nil || record != nil && ($0.touched || app == nil) ? $0 : nil }
     Group {
       if let making {
-        Making(job: making, ready: record != nil, open: { withAnimation(.smooth) { watched = nil; app = library.open(id) } }, retry: retry, connect: connect,
+        Making(job: making, ready: record != nil, front: front, open: { library.take(id); reveal() }, retry: retry, connect: connect,
                ask: { ask($0) }, leave: { router.showLibrary() })
       } else if let app, let record {
         Group { if let problem = app.problem { broken(app, problem, job) } else if let tree = app.tree { running(app, tree, record) } }
-          .modifier(EdgeMenu(items: menu(record, job), busy: job.map(\.words), hidden: app.arranging))
+          .modifier(EdgeMenu(items: menu(record, job), busy: job.map { $0.isExtra ? "Looking it over" : $0.words }, tint: app.tint, hidden: app.arranging, news: $news, show: app.offered ? { app.accept() } : nil))
+          .ignoresSafeArea(.keyboard, edges: shot == nil ? [] : .bottom).accessibilityHidden(shot != nil)
+          .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in app.isTyping = true }
+          .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in app.isTyping = false }
       } else if record != nil || job != nil { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
       else { ContentUnavailableView("This app was deleted", systemImage: "trash", description: Text("Its Home Screen icon can go too.")).toolbarLibrary(router) }
     }
@@ -37,15 +44,17 @@ struct AppScreen: View {
     .onChange(of: job.map(ObjectIdentifier.init), initial: true) { if let job, job.isNew { watched = job } }
     .onDisappear { library.close(id) }
     .onChange(of: phase) { if phase == .active { app?.wake() } }
-    .onChange(of: record?.current) { if making == nil { withAnimation(.smooth) { watched = nil; app = library.open(id) } } }
-    .onChange(of: record?.versions.last) { old, new in if old != nil, let note = new?.note, !note.isEmpty { withAnimation(.snappy) { news = note } } }
-    .overlay(alignment: .bottom) {
-      if let news {
-        Button { withAnimation(.snappy) { self.news = nil } } label: { Text(news).font(.subheadline).multilineTextAlignment(.leading).padding(.horizontal, 18).padding(.vertical, 13) }
-          .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22, style: .continuous))
-          .padding(.horizontal, 16).padding(.bottom, 8)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-          .task(id: news) { try? await Task.sleep(for: .seconds(8)); withAnimation(.snappy) { self.news = nil } }
+    .onChange(of: record?.current) { if watched == nil { withAnimation(.smooth) { app = library.open(id) } } else if watched?.touched == false { reveal() } }
+    .onChange(of: record?.versions.last) { old, new in
+      guard old != nil, let new else { return }
+      let note = new.note.isEmpty && app?.offered == true ? "It looks a little better now." : new.note
+      if !note.isEmpty { withAnimation(.smooth) { news = note } }
+    }
+    .overlay { if let opening { Opening(still: opening) { app?.isDrawn != false } done: { self.opening = nil }.id(opening.id) } }
+    .overlay {
+      if let shot {
+        Pointing(shot: shot, text: $wish) { change(wish, view: Picture(title: "What they had in front of them", image: $0)); wish = ""; self.shot = nil } close: { self.shot = nil }
+          .interactiveDismissDisabled()
       }
     }
     .sensoryFeedback(.success, trigger: record?.current) { old, _ in old != nil || record != nil }
@@ -64,6 +73,14 @@ struct AppScreen: View {
       Button("Cancel", role: .cancel) { library.cancel(id) }
     } message: { Text("\(job?.error ?? "") Your app is the way it was.") }
     .onChange(of: job?.isNew == false && job?.error != nil, initial: true) { failed = $1 }
+  }
+
+  /// Opens the new app, out of its own picture if there's one in front.
+  private func reveal() {
+    let pictures = watched?.progress.pictures ?? [], card = front.place.flatMap { pictures.indices.contains($0) ? UIImage(data: pictures[$0].jpeg) : nil }
+    if let screen = Camera.still() { opening = .init(screen: screen, card: card, frame: front.frame) }
+    watched = nil
+    app = library.open(id)
   }
 
   /// Connects the service the agent asked for, then carries on with the same request.
@@ -108,8 +125,10 @@ struct AppScreen: View {
   }
 
   private func menu(_ record: AppRecord, _ job: Library.Job?) -> [EdgeMenu.Item] {
-    var items = [job == nil ? EdgeMenu.Item(title: "Change this app", symbol: "square.and.pencil") { sheet = connection.agent == nil ? .connect : .change }
-                 : .init(title: "Stop changing it", symbol: "stop") { library.cancel(id) }]
+    // The next change doesn't wait for touch-ups to the last one.
+    var items = app?.offered == true ? [EdgeMenu.Item(title: "Show touch-ups", symbol: "paintbrush") { app?.accept() }] : []
+    items += [job?.isExtra != false ? EdgeMenu.Item(title: "Change this app", symbol: "square.and.pencil", atOnce: true, action: wonder)
+              : .init(title: "Stop changing it", symbol: "stop") { library.cancel(id) }]
     if app?.problem == nil { items.append(.init(title: "Arrange", symbol: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }) }
     items += [.init(title: "App icon", symbol: "app.badge.checkmark") { sheet = .icon }, .init(title: "Versions", symbol: "clock.arrow.circlepath") { sheet = .versions }]
     if !record.allowed.isEmpty || record.reminding != nil { items.append(.init(title: "Permissions", symbol: "hand.raised") { sheet = .permissions }) }
@@ -117,9 +136,16 @@ struct AppScreen: View {
     return items
   }
 
-  private func change(_ request: String, problem: Problem? = nil) {
+  /// Asks what to change, with a picture of the screen to point at if the agent can see it.
+  private func wonder() {
     guard let agent = connection.agent else { sheet = .connect; return }
-    library.change(id, request, problem: problem, with: agent)
+    guard agent.sees, app?.problem == nil, let picture = Camera.snap(app?.theme.scheme) else { sheet = .change; return }
+    shot = picture
+  }
+
+  private func change(_ request: String, problem: Problem? = nil, view: Picture? = nil) {
+    guard let agent = connection.agent else { sheet = .connect; return }
+    library.change(id, request, problem: problem, view: view, with: agent)
   }
 
   /// A change to one part, asked for while arranging.

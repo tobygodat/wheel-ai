@@ -23,6 +23,10 @@ import SwiftUI
   var picked: String?
   /// A sketch stands in for an app that is still being written.
   let isSketch: Bool
+  /// Out of sight, having its picture taken. It leaves the keyboard alone.
+  let isPosing: Bool
+  /// The tab that's open, by element. Nil for the first.
+  var tab: String?
 
   struct Question: Identifiable {
     let id = UUID()
@@ -43,6 +47,8 @@ import SwiftUI
   @ObservationIgnored private var engine: Engine?
   /// The web pages on its screens, by element. They stay loaded while something covers them.
   @ObservationIgnored private var pages: [String: PageHost] = [:]
+  /// Goes up with each new set of pages. Their code can change when nothing else on the screen does.
+  private var edition = 0
   @ObservationIgnored private var source: Source
   /// The screens as the code drew them.
   @ObservationIgnored private var drawn: Commit?
@@ -63,24 +69,72 @@ import SwiftUI
   @ObservationIgnored private let remind: ([Reminder]) -> Bool
   @ObservationIgnored private let reminding: (Bool) -> Void
 
-  init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false,
+  init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false, posing: Engine? = nil,
        save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in }, failed: @escaping (Problem) -> Void = { _ in },
        keep: @escaping (Arrangement) -> Void = { _ in }, remind: @escaping ([Reminder]) -> Bool = { _ in false }, reminding: @escaping (Bool) -> Void = { _ in }) {
     self.code = code; source = Source(code); self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
     self.save = save; self.allow = allow; self.failed = failed; self.keep = keep; self.remind = remind; self.reminding = reminding
-    self.arrangement = arrangement; self.isSketch = isSketch; arranging = isSketch
-    load()
+    self.arrangement = arrangement; self.isSketch = isSketch; isPosing = posing != nil; arranging = isSketch
+    if let posing { engine = posing; theme = Theme(try? posing.info()["theme"]) } else { load() }
   }
 
-  /// Swaps in new code and keeps the data.
+  /// Newer code that is waiting its turn, so it doesn't take away what the person is in the middle of.
+  private(set) var next: String?
+  /// True while there's a sheet open or a keyboard up. What's in them isn't saved.
+  private var isBusy: Bool { !openSheets.isEmpty || isTyping }
+  @ObservationIgnored var isTyping = false { didSet { catchUp() } }
+  var openSheets: [String] { ([tree].compactMap(\.self) + screens.values).flatMap { $0.all("Sheet") }.map(\.id).filter { screens[$0] != nil } }
+
+  /// Swaps in new code and keeps the data. The person stays on the screen they were on, if the new code has it too.
   func replace(code: String) {
+    offered = false
+    guard !isBusy || problem != nil else { next = code; return }
+    let before = paths
+    next = nil
     self.code = code
     source = Source(code)
-    paths = [:]
-    withAnimation(.smooth) { load() }
+    withAnimation(.smooth) {
+      paths = [:]
+      load()
+      guard problem == nil, before.values.contains(where: { !$0.isEmpty }) else { return }
+      paths = before
+      perform { try $0.navigate(before.values.flatMap { $0 }) }
+    }
   }
 
-  func restart() { replace(code: code) }
+  /// New code the person didn't ask for just now. It waits until they say so, or until they next open the app.
+  func offer(code: String) { next = code; offered = true }
+  private(set) var offered = false
+  func accept() { offered = false; catchUp() }
+  private func catchUp() {
+    guard let next, !offered, !isBusy else { return }
+    // Not from inside the change that closed the sheet.
+    Task { if self.next == next, !offered, !isBusy { replace(code: next) } }
+  }
+
+  func restart() { paths = [:]; replace(code: next ?? code) }
+
+  /// Shows what its engine has just drawn, with every screen that's open where it belongs.
+  func pose(_ commit: Commit, tab: String? = nil) {
+    var stacks: [String: [String]] = [:]
+    let nodes = [commit.tree] + commit.screens.values, tabs = commit.tree.kind == "Tabs" ? commit.tree.kids.map(\.id) : []
+    let sheets = nodes.flatMap { $0.all("Sheet") }.map(\.id).filter { commit.screens[$0] != nil }
+    for link in nodes.flatMap({ $0.all("Link") }).map(\.id).filter({ commit.screens[$0] != nil }).sorted(by: { $0.count < $1.count }) {
+      let sheet = sheets.filter { link.hasPrefix($0 + ">") }.max { $0.count < $1.count }
+      stacks[sheet ?? tabs.first { link.hasPrefix($0 + "/") } ?? "root", default: []].append(link)
+    }
+    paths = stacks
+    // Whatever is open has to be in front.
+    self.tab = tab ?? tabs.first { tab in commit.screens.keys.contains { $0.hasPrefix(tab + "/") } }
+    apply(commit)
+  }
+
+  /// False while a web page on the screen in front is still on its way, or hasn't been asked for yet.
+  var isDrawn: Bool {
+    guard let drawn else { return true }
+    let front = drawn.screens.isEmpty ? [drawn.tree.kids.first { $0.id == tab } ?? (drawn.tree.kind == "Tabs" ? drawn.tree.kids[0] : drawn.tree)] : Array(drawn.screens.values)
+    return front.flatMap { $0.all("Page") }.allSatisfy { source.pages[$0.string("text") ?? ""] == nil || pages[$0.id]?.ready == true }
+  }
 
   /// Draws again after time away. It may be tomorrow by now.
   func wake() { perform(animated: false) { try $0.redraw() } }
@@ -89,6 +143,7 @@ import SwiftUI
     timers.values.forEach { $0.cancel() }
     timers = [:]
     pages = [:]
+    edition += 1
   }
 
   private func load() {
@@ -117,6 +172,7 @@ import SwiftUI
   /// The web page an element shows. Nil if the code doesn't have it, as in a sketch.
   func page(_ node: Node) -> PageHost? {
     let name = node.string("text") ?? "", id = node.id
+    _ = edition
     if let page = pages[id], page.name == name { return page }
     guard let html = source.pages[name] else { return nil }
     let page = PageHost(name: name, html: html, data: node["data"] ?? .null, theme: theme.css(tint: tint))
@@ -153,6 +209,8 @@ import SwiftUI
   }
 
   func setPath(_ path: [String], in stack: String) {
+    // While posing, only `pose` says what's open. SwiftUI would like a say as sheets come and go.
+    guard !isPosing else { return }
     paths[stack] = path
     perform(animated: false) { [paths] in try $0.navigate(paths.values.flatMap { $0 }) }
   }
@@ -194,7 +252,7 @@ import SwiftUI
 
   private func apply(_ commit: Commit) {
     drawn = commit
-    if commit.screens.keys.contains(where: { screens[$0] == nil }) {
+    if !isPosing, commit.screens.keys.contains(where: { screens[$0] == nil }) {
       // Something is opening over a text field. iOS would bring that field's keyboard back once it closes.
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
@@ -207,6 +265,7 @@ import SwiftUI
     if let new = commit.state { state = new }
     if commit.state != nil || commit.glance != nil { save(commit.state, commit.glance) }
     if let list = commit.reminders, remind(list) { askToRemind(list) }
+    if next != nil { catchUp() }
   }
 
   /// Once, when there is first something to remind them of, with that as the example.

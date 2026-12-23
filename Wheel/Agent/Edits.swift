@@ -1,0 +1,44 @@
+import Foundation
+
+/// Small changes to code, each as the lines to find and what takes their place. Far quicker to write than the whole app again.
+nonisolated struct Edits {
+  struct Edit: Equatable { var old: String, new: String }
+  private(set) var all: [Edit] = []
+
+  /// Reads one ```edit block. Anything outside the markers is ignored.
+  init(_ body: String) {
+    var old: [String] = [], new: [String] = [], place = 0
+    for line in body.components(separatedBy: "\n") {
+      let mark = line.trimmingCharacters(in: .whitespaces)
+      if mark.hasPrefix("<<<<<<<") { (old, new, place) = ([], [], 1) }
+      else if place == 1, mark.hasPrefix("=======") { place = 2 }
+      else if place == 2, mark.hasPrefix(">>>>>>>") { all.append(Edit(old: old.joined(separator: "\n"), new: new.joined(separator: "\n"))); place = 0 }
+      else if place == 1 { old.append(line) } else if place == 2 { new.append(line) }
+    }
+  }
+
+  /// Makes the changes in the script or whichever page has those lines. Returns the edits that fit nowhere, or in more than one place.
+  func apply(to source: inout Source) -> [Edit] {
+    var missed: [Edit] = []
+    for edit in all {
+      let texts = [(nil as String?, source.script)] + source.pages.map { ($0.key, $0.value) }
+      let found = texts.flatMap { name, text in Self.places(of: edit.old, in: text).map { (name, text, $0) } }
+      guard found.count == 1, let (name, text, place) = found.first else { missed.append(edit); continue }
+      let result = text.replacingCharacters(in: place, with: edit.new)
+      if let name { source.pages[name] = result } else { source.script = result }
+    }
+    return missed
+  }
+
+  /// Where these lines are. If they aren't there to the letter, a difference in the space around each line is let go.
+  private static func places(of old: String, in text: String) -> [Range<String.Index>] {
+    guard !old.allSatisfy(\.isWhitespace) else { return [] }
+    let exact = text.ranges(of: old)
+    if !exact.isEmpty { return exact }
+    let wanted = old.split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+    guard lines.count >= wanted.count else { return [] }
+    let bare = lines.map { $0.trimmingCharacters(in: .whitespaces) }
+    return (0...(lines.count - wanted.count)).filter { bare[$0..<($0 + wanted.count)].elementsEqual(wanted) }.map { lines[$0].startIndex..<lines[$0 + wanted.count - 1].endIndex }
+  }
+}

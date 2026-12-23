@@ -5,7 +5,12 @@ import UIKit
 nonisolated struct Checked: Sendable {
   var name = "", symbol = "", color = ""
   var problems: [String] = []
+  /// The app as it was tried, ready to have its picture taken: the first time it's opened, and in use if there was data for that.
+  var fresh: Tour?, used: Tour?
 }
+
+/// An app that has been opened and looked through, with a way back to every kind of screen it has.
+nonisolated struct Tour: Sendable { var engine: Engine; var screens: [String] }
 
 /// Runs new code out of sight before anyone sees it. What goes wrong here goes back to the agent.
 nonisolated enum Checker {
@@ -26,14 +31,30 @@ nonisolated enum Checker {
   /// Something the agent looked at while making the app, as "linear/list_issues".
   struct Look: Sendable { var tool: String; var arguments: JSON; var text: String }
 
-  /// Once as a stranger would open it, and once with the data already on the phone.
+  /// Once as a stranger would open it, and once in use: with the data already on the phone, or the agent's sample if there is none.
   @concurrent static func check(code: String, state: String?, props: Props = Props()) async -> Checked {
-    async let saved = state == nil ? nil : attempt(code, state: state, props)
+    async let used = attempt(code, inUse: state, props)
     var result = await attempt(code, state: nil, props)
     // What goes wrong both times is worth saying once.
-    if let saved = await saved { result.problems += saved.problems.filter { !result.problems.contains($0) }.map { "With the person's saved data: " + $0 } }
+    if let used = await used {
+      result.used = used.fresh
+      result.problems += used.problems.filter { !result.problems.contains($0) }.map { "With \(state == nil ? "your sample" : "the person's saved") data: " + $0 }
+    }
     if result.name.isEmpty && result.problems.isEmpty { result.problems.append("app({...}) needs a name.") }
     return result
+  }
+
+  @concurrent private static func attempt(_ code: String, inUse state: String?, _ props: Props) async -> Checked? {
+    do {
+      guard let state = try state ?? sample(of: code) else { return nil }
+      return await attempt(code, state: state, props)
+    } catch { return Checked(problems: [error.localizedDescription]) }
+  }
+
+  /// An app that doesn't load has no sample either, and says why when it's tried.
+  private static func sample(of code: String) throws -> String? {
+    guard let engine = try? Engine(code: code, host: Host()) else { return nil }
+    return try engine.sample()
   }
 
   @concurrent private static func attempt(_ code: String, state: String?, _ props: Props) async -> Checked {
@@ -48,6 +69,7 @@ nonisolated enum Checker {
       result.color = info["color"]?.string ?? ""
       try desk.answer(engine)
       let rehearsal = try engine.rehearse()
+      result.fresh = Tour(engine: engine, screens: rehearsal.screens)
       let pages = rehearsal.pages.isEmpty ? [] : await PageCheck.problems(rehearsal.pages, code: code, engine: engine) { try desk.answer(engine) }
       result.problems = rehearsal.problems + desk.complaints + pages
       if state == nil { result.problems += Theme(info["theme"]).problems + symbolProblems(in: first, icon: result.symbol) + offlineProblems(code) }

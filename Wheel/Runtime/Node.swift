@@ -84,11 +84,12 @@ nonisolated struct Glance: Decodable, Sendable {
   var reminders: [Reminder]
 }
 
-/// What came out of trying every control: what broke, and each web page that turned up.
+/// What came out of trying every control: what broke, each web page that turned up, and the titles of the screens it opened.
 nonisolated struct Rehearsal: Decodable, Sendable {
   struct Page: Decodable, Sendable { var id: String; var name: String }
   var problems: [String]
   var pages: [Page]
+  var screens: [String]
 }
 
 nonisolated struct Problem: Error, Equatable, Sendable, LocalizedError {
