@@ -28,10 +28,15 @@ To add a primitive, name it in `prelude.js`, draw it in `NodeView.swift` and des
 
 ## While it's being made
 
-A new app takes about half a minute to a minute. The agent sends a rough sketch of the first screen ahead of the code, so there are two things to do meanwhile:
+A new app takes about half a minute to a minute. The agent sends a rough sketch of the first screen ahead of the code, so there are three things to do meanwhile.
 
 - **Layout.** Move, hide, rename and restyle the sketched parts, or ask for a change to one. It all carries over to the finished app, and later versions keep it. You can do the same to any app from its menu, under Arrange.
-- **Icon.** Throw a pot on the wheel, glaze it and fire it. It becomes the app's icon, and its glaze the app's color.
+- **Icons.** Choose from 49 symbols and seven background colors, or tap **Pick for me** for a random symbol. This leaves the app’s colors alone. **Use Original** brings back the symbol from the app’s code.
+- **Pottery.** Start from clay, a bowl, a vase or a bottle. Shape it, choose a glaze and brush on bands or try a pattern. Fire as many pots as you like. Only **Use as Icon** changes the icon and applies the glaze as the app’s color.
+
+To change an icon later, hold an app in the library or open its menu and choose **App Icon**. Switching to a symbol keeps your last applied pot available under **Pottery**.
+
+<img src="assets/icons.png" width="30%" alt="Sprout on a green background in the icon picker"> <img src="assets/icons-dark.png" width="30%" alt="Orbit selected in dark mode"> <img src="assets/pottery.png" width="30%" alt="Adding stripes to a blue bottle on the pottery wheel">
 
 ![A clay pot being shaped, the same pot glazed blue and fired, the sketch of a coffee app with its button moved to the top, and the finished app in the same order and color](assets/making.png)
 
@@ -71,7 +76,7 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - Apps don't run in the background, so nothing updates until you open one.
 - Apps can't use photos, the camera, location or notifications yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen.
-- Games have no parts to arrange, so they only get the pottery wheel.
+- Games have no parts to arrange, so they get Icons and Pottery.
 
 ## License
 

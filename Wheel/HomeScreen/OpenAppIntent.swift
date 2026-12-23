@@ -8,6 +8,15 @@ import SwiftUI
 struct MiniAppEntity: AppEntity {
   static let typeDisplayRepresentation: TypeDisplayRepresentation = "App"
   static let defaultQuery = Query()
+  struct Appearance: Equatable {
+    let id, name, symbol, color: String
+    let choice: IconChoice
+    let pot: Pot?
+    init(_ app: AppRecord) {
+      (id, name, symbol, color, choice, pot) = (app.id, app.name, app.symbol, app.color, app.icon, app.pot)
+    }
+  }
+
   let id: String
   let name: String
   let icon: Data?
@@ -20,7 +29,7 @@ struct MiniAppEntity: AppEntity {
   @MainActor static func png(_ app: AppRecord) -> Data? {
     // Read from disk, because this can run while wheel.ai is in the background, where nothing may be drawn in 3D.
     if let picture = Shared.library.picture(of: app) { return picture.pngData() }
-    let renderer = ImageRenderer(content: IconArt(symbol: app.symbol, tint: app.tint).frame(width: 180, height: 180))
+    let renderer = ImageRenderer(content: IconArt(symbol: app.symbol, tint: app.tint, choice: app.icon).frame(width: 180, height: 180))
     renderer.scale = 2
     return renderer.uiImage?.pngData()
   }

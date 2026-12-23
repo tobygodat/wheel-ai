@@ -16,10 +16,27 @@ struct Making: View {
   @State private var sketch: MiniApp?
   @State private var side = Side.icon
 
-  enum Side { case layout, icon }
+  enum Side { case layout, icon, pottery }
 
-  private var arrangement: Arrangement { library[job.id]?.arrangement ?? job.bench.arrangement ?? Arrangement() }
-  private var name: String? { job.sketch.map { arrangement.name?.now ?? $0.name } }
+  private var record: AppRecord? { library[job.id] }
+  private var choice: IconChoice { record?.icon ?? job.bench.choice }
+  private var symbol: String? { record?.symbol ?? job.sketch?.symbol }
+  private var color: String? { record?.color ?? arrangement.color?.now ?? job.sketch?.color }
+  private var original: String? {
+    guard let record else { return job.sketch?.color }
+    return Arrangement.moved(record.color, from: record.arrangement?.color, to: nil)
+  }
+  private var picture: UIImage? {
+    guard choice == .pot else { return nil }
+    if let record { return library.picture(of: record) }
+    return job.bench.icon.flatMap(UIImage.init)
+  }
+
+  private var arrangement: Arrangement {
+    if let record { return record.arrangement ?? Arrangement() }
+    return job.bench.arrangement ?? Arrangement()
+  }
+  private var name: String? { record?.name ?? job.sketch.map { arrangement.name?.now ?? $0.name } }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -27,18 +44,31 @@ struct Making: View {
         if side == .layout, let sketch, let tree = sketch.tree {
           VStack(spacing: 0) {
             Group { if tree.kind == "Tabs" { TabsView(node: tree) } else { StackView(root: tree, stack: "root") } }.environment(sketch).tint(sketch.tint)
-            ArrangePanel(app: sketch, name: name ?? "", symbol: job.sketch?.symbol ?? "", color: arrangement.color?.now ?? job.sketch?.color ?? "", original: job.sketch?.color ?? "",
-                         picture: job.bench.icon.flatMap(UIImage.init), makeIcon: { turn(to: .icon) }, ask: ask)
+            ArrangePanel(app: sketch, name: name ?? "", symbol: symbol ?? "", color: color ?? "", original: original ?? "",
+                         choice: choice, picture: picture, makeIcon: { job.touched = true; turn(to: .icon) }, ask: ask)
           }
         } else {
           NavigationStack {
-            ThrowView(potter: job.potter, name: name, fired: { library.fire($0, for: job.id) }, glazed: { glaze in change { $0.color = .init(was: job.sketch?.color, now: glaze) } })
-              .background(Color(uiColor: .systemGroupedBackground))
-              .navigationBarTitleDisplayMode(.inline)
-              .toolbar {
-                ToolbarItem(placement: .topBarLeading) { down }
-                if sketch != nil { ToolbarItem(placement: .principal) { sides } }
+            Group {
+              if side == .pottery {
+                ThrowView(potter: job.potter) {
+                  let glaze = job.potter.glaze
+                  change { $0.color = .init(was: original, now: glaze) }
+                  library.fire(job.potter.finished, for: job.id)
+                  turn(to: .icon)
+                }
+              } else {
+                IconGallery(symbol: symbol, tint: tint, choice: choice, picture: picture, making: true) {
+                  library.choose($0, for: job.id)
+                }
               }
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+              ToolbarItem(placement: .topBarLeading) { down }
+              ToolbarItem(placement: .principal) { sides }
+            }
           }
         }
       }
@@ -55,10 +85,14 @@ struct Making: View {
     .interactiveDismissDisabled()
   }
 
-  private var tint: Color { Palette.names[arrangement.color?.now ?? job.sketch?.color ?? ""] ?? .gray }
+  private var tint: Color { Palette.names[color ?? ""] ?? .gray }
   private var down: some View { Button("All Apps", systemImage: "chevron.down", action: leave).tint(.primary) }
   private var sides: some View {
-    Picker("Work on", selection: Binding { side } set: { turn(to: $0) }) { Text("Layout").tag(Side.layout); Text("Icon").tag(Side.icon) }.pickerStyle(.segmented).frame(width: 180)
+    Picker("Work on", selection: Binding { side } set: { job.touched = true; turn(to: $0) }) {
+      if sketch != nil { Text("Layout").tag(Side.layout) }
+      Text("Icons").tag(Side.icon)
+      Text("Pottery").tag(Side.pottery)
+    }.pickerStyle(.segmented).frame(maxWidth: sketch == nil ? 194 : 250)
   }
   private func turn(to next: Side) { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { side = next } }
 
@@ -74,8 +108,8 @@ struct Making: View {
     let app = MiniApp(code: drawing.code, state: nil, tint: tint, arrangement: arrangement, isSketch: true, keep: { [library, job] in job.touched = true; library.keep($0, for: job.id) })
     guard app.problem == nil else { return }
     sketch = app
-    // Anyone with their hands in the clay already gets to finish.
-    if !job.potter.worked { turn(to: .layout) }
+    // Don’t switch away from an icon or pot someone is working on.
+    if !job.touched && !job.potter.worked { turn(to: .layout) }
   }
 }
 

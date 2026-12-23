@@ -80,6 +80,25 @@ import SwiftUI
     touch.impactOccurred(intensity: 0.7)
   }
 
+  func shape(_ form: Pot.Form) {
+    settleMove()
+    remember()
+    worked = true
+    var next = Pot.shaped(form)
+    next.bands = pot.bands
+    go(to: next)
+    touch.impactOccurred(intensity: 0.7)
+  }
+
+  func decorate(_ pattern: Pot.Pattern) {
+    settleMove()
+    remember()
+    worked = true
+    pot.decorate(pattern)
+    wake()
+    touch.impactOccurred(intensity: 0.5)
+  }
+
   func undo() {
     settleMove()
     guard let before = past.popLast() else { return }

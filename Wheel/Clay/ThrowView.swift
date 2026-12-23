@@ -1,14 +1,10 @@
 import SwiftUI
 
-/// Throwing a pot: shape it, glaze it, fire it. What comes out is the app's icon.
+/// Throwing a pot: shape it, glaze it, fire it. Apply it when you're happy with it.
 struct ThrowView: View {
   @Bindable var potter: Potter
-  /// What the app is called, once that's known.
-  var name: String?
-  /// Called with the pot when it's fired, and with nil to go back to a plain icon.
-  let fired: (Pot?) -> Void
-  /// Called when a glaze is picked, which is also the app's color.
-  let glazed: (String) -> Void
+  /// Only applying the finished piece changes the icon and the app's tint.
+  let apply: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -34,32 +30,48 @@ struct ThrowView: View {
     switch potter.step {
     case .shape: potter.worked ? "Drag up for height, in or out for width." : "Put a finger on the clay and pull up."
     case .glaze: "Pick a glaze. Drag across the pot to leave a white band."
-    case .fired: name.map { "This is the icon for \($0) now." } ?? "This will be the app's icon."
+    case .fired: "Use this pot as your icon and its glaze as the app color."
     }
   }
 
   @ViewBuilder private var controls: some View {
     VStack(spacing: 14) {
+      if potter.step == .shape {
+        options(Pot.Form.allCases, action: potter.shape)
+      }
       if potter.step == .glaze {
-        HStack(spacing: 14) {
-          ForEach(Glaze.all) { glaze in Swatch(name: glaze.name, color: glaze.color, picked: potter.glaze == glaze.name) { potter.glaze = glaze.name; glazed(glaze.name) } }
+        options(Pot.Pattern.allCases, action: potter.decorate)
+        HStack(spacing: 8) {
+          ForEach(Glaze.all) { glaze in Swatch(name: glaze.name, color: glaze.color, picked: potter.glaze == glaze.name) { potter.glaze = glaze.name } }
         }
       }
       HStack(spacing: 10) {
         switch potter.step {
         case .shape:
           Button("Pull Up", systemImage: "arrow.up") { potter.pullUp() }.buttonStyle(.bordered)
-          Button("Glaze") { potter.turn(to: .glaze); glazed(potter.glaze) }.buttonStyle(.borderedProminent)
+          Button("Glaze") { potter.turn(to: .glaze) }.buttonStyle(.borderedProminent)
         case .glaze:
           Button("Back to Clay") { potter.turn(to: .shape) }.buttonStyle(.bordered)
-          Button("Fire It") { potter.turn(to: .fired); fired(potter.finished) }.buttonStyle(.borderedProminent)
+          Button("Fire It") { potter.turn(to: .fired) }.buttonStyle(.borderedProminent)
         case .fired:
-          Button("Start Over") { potter.startOver() }.buttonStyle(.bordered)
-          Button("Change Glaze") { potter.turn(to: .glaze) }.buttonStyle(.bordered)
+          Button("Edit Glaze") { potter.turn(to: .glaze) }.buttonStyle(.bordered)
+          Button("Use as Icon", action: apply).buttonStyle(.borderedProminent)
         }
       }
       .buttonSizing(.flexible).controlSize(.large).tint(Palette.names[potter.glaze])
-      if potter.step == .fired { Button("Use the Plain Icon Instead") { potter.turn(to: .glaze); fired(nil) }.font(.subheadline).tint(.secondary) }
+      if potter.step == .fired {
+        Button("Start Over") { potter.startOver() }.font(.subheadline).tint(.secondary).frame(minHeight: 44)
+      }
+    }
+  }
+
+  private func options<T: RawRepresentable & Hashable>(_ options: [T], action: @escaping (T) -> Void) -> some View where T.RawValue == String {
+    HStack(spacing: 8) {
+      ForEach(options, id: \.self) { option in
+        Button(option.rawValue.capitalized) { action(option) }
+          .buttonStyle(.bordered).buttonSizing(.flexible).controlSize(.regular)
+          .tint(.primary).frame(minHeight: 44)
+      }
     }
   }
 }
