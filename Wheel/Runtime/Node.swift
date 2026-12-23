@@ -123,7 +123,7 @@ nonisolated struct Rehearsal: Decodable, Sendable {
   var screens: [String]
 }
 
-nonisolated struct Problem: Error, Equatable, Sendable, LocalizedError {
+nonisolated struct Problem: Error, Equatable, Codable, Sendable, LocalizedError {
   var message: String
   var line = 0
   var errorDescription: String? { line > 0 ? "\(message) (line \(line))" : message }

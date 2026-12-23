@@ -26,7 +26,8 @@ nonisolated struct Message: Sendable {
 }
 
 /// A picture of a screen, for the agent to look at.
-nonisolated struct Picture: Identifiable, Equatable, Sendable {
+nonisolated struct Picture: Identifiable, Equatable, Codable, Sendable {
+  private enum CodingKeys: CodingKey { case title, jpeg }
   let id = UUID()
   var title: String
   var jpeg: Data
