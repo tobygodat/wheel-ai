@@ -56,8 +56,8 @@ nonisolated final class Engine: @unchecked Sendable {
 
   func start(state: String?) throws -> Commit { try commit("start", [state ?? NSNull()], within: 3) }
   func redraw() throws -> Commit { try commit("render", []) }
-  /// The library's line for this data, without opening the app.
-  func glance(state: String?) throws -> String { try text("glance", [state ?? NSNull()]) }
+  /// The library's line and the reminders for this data, without opening the app.
+  func glance(state: String?) throws -> Glance { try decode(text("glance", [state ?? NSNull()])) }
   func call(_ id: String, _ arg: JSON? = nil) throws -> Commit { try commit("call", arg.map { [id, $0.text] } ?? [id]) }
   func fire(_ timer: Int) throws -> Commit { try commit("fire", [timer]) }
   func navigate(_ ids: [String]) throws -> Commit { try commit("navigate", [JSON.array(ids.map(JSON.string)).text]) }

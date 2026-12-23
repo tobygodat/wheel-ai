@@ -74,6 +74,14 @@ nonisolated struct Commit: Decodable, Sendable {
   var state: String?
   /// One line for the library, such as "5 of 8 glasses".
   var glance: String?
+  /// Every notification it wants sent, only when the list changed.
+  var reminders: [Reminder]?
+}
+
+/// What an app says without being opened.
+nonisolated struct Glance: Decodable, Sendable {
+  var line: String
+  var reminders: [Reminder]
 }
 
 /// What came out of trying every control: what broke, and each web page that turned up.

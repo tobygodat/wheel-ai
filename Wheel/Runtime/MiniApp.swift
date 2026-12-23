@@ -29,6 +29,8 @@ import SwiftUI
     var title: String, message: String, action: String, destructive = false, callback: Int? = nil
     /// Set when the app wants something it needs permission for.
     var wish: Wish?
+    /// Set when wheel.ai is the one asking.
+    var decide: ((Bool) -> Void)?
   }
 
   struct Wish {
@@ -57,12 +59,15 @@ import SwiftUI
   @ObservationIgnored private let allow: (String) -> Void
   @ObservationIgnored private let failed: (Problem) -> Void
   @ObservationIgnored private let keep: (Arrangement) -> Void
+  /// Takes the new list of reminders and says whether to ask the person about them.
+  @ObservationIgnored private let remind: ([Reminder]) -> Bool
+  @ObservationIgnored private let reminding: (Bool) -> Void
 
   init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false,
        save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in }, failed: @escaping (Problem) -> Void = { _ in },
-       keep: @escaping (Arrangement) -> Void = { _ in }) {
+       keep: @escaping (Arrangement) -> Void = { _ in }, remind: @escaping ([Reminder]) -> Bool = { _ in false }, reminding: @escaping (Bool) -> Void = { _ in }) {
     self.code = code; source = Source(code); self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
-    self.save = save; self.allow = allow; self.failed = failed; self.keep = keep
+    self.save = save; self.allow = allow; self.failed = failed; self.keep = keep; self.remind = remind; self.reminding = reminding
     self.arrangement = arrangement; self.isSketch = isSketch; arranging = isSketch
     load()
   }
@@ -163,7 +168,7 @@ import SwiftUI
     guard question?.id == asked.id else { return }
     question = nil
     lastTap = .now
-    if let wish = asked.wish {
+    if let decide = asked.decide { decide(yes) } else if let wish = asked.wish {
       if yes { allowed.insert(wish.permission); allow(wish.permission) }
       // One answer covers everything the app wants with that permission.
       let same = waiting.compactMap(\.wish).filter { $0.permission == wish.permission }
@@ -201,7 +206,18 @@ import SwiftUI
     }
     if let new = commit.state { state = new }
     if commit.state != nil || commit.glance != nil { save(commit.state, commit.glance) }
+    if let list = commit.reminders, remind(list) { askToRemind(list) }
   }
+
+  /// Once, when there is first something to remind them of, with that as the example.
+  private func askToRemind(_ list: [Reminder]) {
+    guard question?.decide == nil, !waiting.contains(where: { $0.decide != nil }),
+          let (first, when) = list.compactMap({ one in one.slots(after: .now).first.map { (one, $0.next) } }).min(by: { $0.1 < $1.1 }) else { return }
+    ask(Question(title: "Let this app remind you?", message: "The first would be “\(first.title)”, \(when.formatted(.dateTime.weekday(.wide).month().day().hour().minute())).", action: "Allow", decide: reminding))
+  }
+
+  /// Something wheel.ai has to say about this app.
+  func tell(_ title: String, _ message: String) { ask(Question(title: title, message: message, action: "")) }
 
   /// Puts what the person set by hand on top of what the code drew.
   private func dress() {

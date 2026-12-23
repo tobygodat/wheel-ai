@@ -23,6 +23,10 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   /// "linear/create_issue" to make that kind of change.
   var allowed: Set<String> = []
 
+  /// What it wants to remind the person of, and whether they said yes. Nil until it asks.
+  var reminders: [Reminder]?
+  var reminding: Bool?
+
   /// What the person set by hand. `name` and `color` above already include it.
   var arrangement: Arrangement?
   /// The pot thrown for its icon, and the color that picture was fired in.
@@ -34,7 +38,7 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var icon: IconChoice { chosenIcon ?? (pot == nil ? .original : .pot) }
 
   // Everything added since build 1 is optional, because the apps already on a phone don't have it.
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, allowed = "allowedSites" }
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, reminders, reminding, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {
