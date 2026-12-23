@@ -45,12 +45,15 @@ enum Shared {
 struct RootView: View {
   @Environment(Router.self) private var router
   @Environment(Library.self) private var library
+  @Environment(Connection.self) private var connection
+  @Environment(\.scenePhase) private var phase
 
   var body: some View {
     Group {
       if let id = router.direct { AppScreen(id: id).id(id).transition(.opacity) } else { LibraryView().transition(.opacity) }
     }
     .task { PageHost.prepare() }
+    .onChange(of: phase, initial: true) { if phase == .active { library.resume(with: connection.agent) } }
     // Siri, Spotlight and Shortcuts only learn about new apps when told.
     .onChange(of: library.apps.map { MiniAppEntity.Appearance($0) }, initial: true) { WheelShortcuts.updateAppShortcutParameters() }
   }

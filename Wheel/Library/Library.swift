@@ -44,6 +44,10 @@ import SwiftUI
     /// The clay on this app's wheel.
     @ObservationIgnored fileprivate(set) lazy var potter = Potter()
     fileprivate(set) var finished = false
+    /// True if wheel.ai quit or was away for too long before this was done. It starts again by itself.
+    fileprivate(set) var isCut = false
+    /// How many times it has started again after wheel.ai quit.
+    fileprivate var restarts = 0
     /// False if it stopped to ask the person something. Then its time says nothing about the next one.
     fileprivate var steady = true
     fileprivate var read: String?
@@ -51,7 +55,22 @@ import SwiftUI
     init(id: String, request: String, isNew: Bool, sees: Bool = false, problem: Problem? = nil) { self.id = id; self.request = request; self.isNew = isNew; self.sees = sees; self.problem = problem }
   }
 
-  struct Bench {
+  /// What was asked for and isn't done yet, kept on the phone in case wheel.ai quits before it is.
+  private struct Order: Codable {
+    var request: String, isNew: Bool, problem: Problem?, view: Picture?, bench = Bench(), restarts = 0, error: String?, needs: String?
+    /// True if it was already stopped when this was written.
+    var isCut = false
+
+    /// Nil if nothing is left to do that can't be missed.
+    init?(_ job: Job) {
+      if job.isExtra || job.passed != nil {
+        guard !job.bench.asks.isEmpty else { return nil }
+        (request, isNew) = (job.bench.asks.joined(separator: "\n"), false)
+      } else { (request, isNew, problem, view, bench, restarts, error, needs, isCut) = (job.request, job.isNew, job.problem, job.view, job.bench, job.restarts, job.error, job.needs, job.isCut) }
+    }
+  }
+
+  struct Bench: Codable {
     var arrangement: Arrangement?
     var pot: Pot?
     var icon: Data?
@@ -75,6 +94,22 @@ import SwiftUI
     let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
     apps = folders.compactMap { try? JSONDecoder().decode(AppRecord.self, from: Data(contentsOf: $0.appending(path: "app.json"))) }
       .sorted { $0.created > $1.created }
+    for folder in folders {
+      guard let order = try? JSONDecoder().decode(Order.self, from: Data(contentsOf: folder.appending(path: "request.json"))) else { continue }
+      let id = folder.lastPathComponent, job = Job(id: id, request: order.request, isNew: order.isNew, problem: order.problem)
+      (job.view, job.bench, job.restarts, job.error, job.needs) = (order.view, order.bench, order.restarts + (order.isCut ? 0 : 1), order.error, order.needs)
+      job.isCut = job.error == nil
+      if order.isNew == (self[id] == nil) { jobs[id] = job }
+    }
+  }
+
+  /// Starts again on what was cut short. Not over and over, because the work itself could be what made wheel.ai quit.
+  /// Quitting it while it was away doesn't count.
+  func resume(with agent: (any Agent)?) {
+    for job in jobs.values where job.isCut {
+      if let agent, job.restarts <= 2 { retry(job, restarts: job.restarts, with: agent) }
+      else { job.isCut = false; job.error = "wheel.ai was closed before this was done." }
+    }
   }
 
   subscript(id: String) -> AppRecord? { apps.first { $0.id == id } }
@@ -90,14 +125,18 @@ import SwiftUI
 
   /// `view` is a picture of what the person has in front of them, for the agent.
   func change(_ id: String, _ request: String, problem: Problem? = nil, view: Picture? = nil, with agent: any Agent) {
+    change(id, request, problem: problem, view: view, restarts: 0, with: agent)
+  }
+
+  private func change(_ id: String, _ request: String, problem: Problem?, view: Picture?, restarts: Int, with agent: any Agent) {
     guard let app = self[id] else { return }
     let job = Job(id: id, request: request, isNew: false, sees: agent.sees, problem: problem), code = code(id, app.current), view = isPrivate(id) ? nil : view
     job.plan = Reader.parts(in: Substring(Source(code ?? "").script))
     let arranged = isPrivate(id) ? app.arrangement?.known(in: code ?? "") : app.arrangement
     // What was asked for while the last one was being worked on still comes after this.
     job.bench.asks = jobs[id]?.bench.asks ?? []
+    (job.view, job.restarts) = (view, restarts)
     start(job, Maker.Job(request: request, code: code, state: state(id), isPrivate: isPrivate(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: arranged?.brief, view: view), agent)
-    job.view = view
   }
 
   /// True if the app has read from a service the agent isn't allowed to look at, or one that's gone.
@@ -107,40 +146,44 @@ import SwiftUI
     return app.services.contains { connectors[$0]?.agentCanLook != true }
   }
 
-  func retry(_ job: Job, with agent: any Agent) {
+  func retry(_ job: Job, with agent: any Agent) { retry(job, restarts: 0, with: agent) }
+
+  private func retry(_ job: Job, restarts: Int, with agent: any Agent) {
     if job.isNew {
       let again = Job(id: job.id, request: job.request, isNew: true, sees: agent.sees)
       (again.bench, again.sketch, again.plan, again.touched) = (job.bench, job.sketch, job.plan, job.touched)
-      again.potter = job.potter
+      (again.potter, again.restarts) = (job.potter, restarts)
       start(again, Maker.Job(request: job.request), agent)
     } else {
-      change(job.id, job.request, problem: job.problem, view: job.view, with: agent)
+      change(job.id, job.request, problem: job.problem, view: job.view, restarts: restarts, with: agent)
     }
   }
 
   /// Asks for a change, or keeps it for later if this app is still being worked on.
   func ask(_ id: String, _ request: String, with agent: any Agent) {
-    if let job = jobs[id], job.error == nil, job.taken == nil { job.bench.asks.append(request) } else { change(id, request, with: agent) }
+    guard let job = jobs[id], job.error == nil, job.taken == nil else { return change(id, request, with: agent) }
+    job.bench.asks.append(request)
+    file(job)
   }
 
   func cancel(_ id: String) {
     guard let job = jobs.removeValue(forKey: id) else { return }
     job.task?.cancel()
-    // It may have been put away already, in case wheel.ai quit.
-    if job.isNew, self[id] == nil { try? FileManager.default.removeItem(at: folder(id)) }
+    // What was kept in case wheel.ai quit goes too.
+    try? FileManager.default.removeItem(at: job.isNew && self[id] == nil ? folder(id) : order(id))
   }
 
   private func start(_ job: Job, _ work: Maker.Job, _ agent: any Agent) {
     cancel(job.id)
     jobs[job.id] = job
+    file(job)
     let pace = "\(agent.company).\(job.isNew ? "new" : "change")"
     job.pace = Pace(pace)
     // iOS allows about half a minute after the person leaves. It quits the app if this isn't given back in time.
     var time = UIBackgroundTaskIdentifier.invalid
     let giveBack: @MainActor @Sendable () -> Void = { UIApplication.shared.endBackgroundTask(time); time = .invalid }
     time = UIApplication.shared.beginBackgroundTask {
-      // Looking it over may never finish now, so what works is kept.
-      if self.jobs[job.id] === job { self.take(job.id) }
+      if self.jobs[job.id] === job { self.pause(job) }
       giveBack()
     }
     job.task = Task {
@@ -160,14 +203,25 @@ import SwiftUI
         } else { try add(made, to: job.id, request: job.request) }
         job.finished = true
         jobs[job.id] = nil
+        try? FileManager.default.removeItem(at: order(job.id))
         if !job.bench.asks.isEmpty { change(job.id, job.bench.asks.joined(separator: "\n"), with: agent) }
       } catch is CancellationError {
       } catch {
         log.error("Making \(job.id) failed: \(error.localizedDescription)")
         job.error = error.localizedDescription
         if case .needs(let service, _) = error as? AgentError { job.needs = service }
+        file(job)
       }
     }
+  }
+
+  /// For when iOS won't let it go on. Looking it over may never finish now, so what works is kept. Anything else has to start again.
+  func pause(_ job: Job) {
+    take(job.id)
+    guard job.taken == nil, job.error == nil else { return }
+    job.task?.cancel()
+    job.isCut = true
+    file(job)
   }
 
   /// Has the new version's pictures taken, looking the way it will on this phone.
@@ -176,7 +230,7 @@ import SwiftUI
     if job.taken == nil { job.passed = made }
     if job.passedAt == nil { job.passedAt = .now }
     // Someone who asked for a change is in the app, waiting for it.
-    if job.isNew { stash(job) } else { take(job.id) }
+    if job.isNew { file(job) } else { take(job.id) }
     let (code, resets) = resets(in: made, after: job.taken)
     var arrangement = (job.isNew ? job.bench.arrangement : self[job.id]?.arrangement) ?? Arrangement()
     arrangement.forget(resets)
@@ -185,10 +239,14 @@ import SwiftUI
     return await Camera.shoot(code, fresh: work.state == nil || made.checked.used == nil ? made.checked.fresh : nil, used: made.checked.used, look: .init(tint: tint, arrangement: arrangement))
   }
 
-  /// Puts a new app that works on the phone without listing it, so it's there the next time if wheel.ai quits.
-  private func stash(_ job: Job) {
-    guard job.isNew, self[job.id] == nil, let made = job.passed, let app = try? write(made, to: job.id, request: job.request) else { return }
-    store(app)
+  /// Keeps the work so far on the phone: a new app that works, without listing it yet, and whatever is still to do.
+  private func file(_ job: Job) {
+    if job.isNew, self[job.id] == nil, let made = job.passed, let app = try? write(made, to: job.id, request: job.request) { store(app) }
+    guard let left = Order(job) else { try? FileManager.default.removeItem(at: order(job.id)); return }
+    do {
+      try FileManager.default.createDirectory(at: folder(job.id), withIntermediateDirectories: true)
+      try JSONEncoder().encode(left).write(to: order(job.id), options: .atomic)
+    } catch { log.error("Keeping the request for \(job.id) failed: \(error.localizedDescription)") }
   }
 
   /// Hands over the version that works without waiting for the agent to finish looking. What it improves is offered later, as the next version.
@@ -199,6 +257,7 @@ import SwiftUI
     job.taken = made
     job.landed = self[id]?.current
     job.isNew = false
+    file(job)
   }
 
   /// The code without the parts it resets, and those parts, less the ones that were already reset by the version they have.
@@ -288,7 +347,7 @@ import SwiftUI
     if let job = jobs[id], job.isNew {
       job.bench.arrangement = new
       if let pot = job.bench.pot { job.bench.icon = Kiln.shared?.icon(pot, color: new.color?.now ?? job.sketch?.color) }
-      stash(job)
+      file(job)
     }
     guard var app = self[id] else { return }
     app.name = Arrangement.moved(app.name, from: app.arrangement?.name, to: new.name)
@@ -305,7 +364,7 @@ import SwiftUI
     if let job = jobs[id], job.isNew {
       job.touched = true
       job.bench.choice = choice
-      stash(job)
+      file(job)
     } else if var app = self[id] {
       app.chosenIcon = choice
       save(app)
@@ -319,7 +378,7 @@ import SwiftUI
       job.bench.choice = .pot
       job.bench.pot = pot
       job.bench.icon = Kiln.shared?.icon(pot, color: job.bench.arrangement?.color?.now)
-      stash(job)
+      file(job)
     }
     guard var app = self[id] else { return }
     app.chosenIcon = .pot
@@ -437,6 +496,7 @@ import SwiftUI
   func code(_ id: String, _ version: Int) -> String? { try? String(contentsOf: folder(id).appending(path: "v\(version).js"), encoding: .utf8) }
   func state(_ id: String) -> String? { try? String(contentsOf: folder(id).appending(path: "state.json"), encoding: .utf8) }
   private func folder(_ id: String) -> URL { root.appending(path: id) }
+  private func order(_ id: String) -> URL { folder(id).appending(path: "request.json") }
 
   private func save(_ app: AppRecord) {
     if let i = apps.firstIndex(where: { $0.id == app.id }) { apps[i] = app } else { apps.insert(app, at: 0) }
