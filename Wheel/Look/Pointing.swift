@@ -123,6 +123,8 @@ struct Pointing: View {
 
   /// Puts the screen back where it was before anything else happens.
   private func leave(_ then: @escaping () -> Void) {
+    // The buttons can still be tapped while they fade.
+    guard lifted else { return }
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.32)) { lifted = false } completion: { then() }
   }

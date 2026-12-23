@@ -91,14 +91,14 @@ private final class Studio {
     defer { close() }
     let light = await picture(Camera.first)
     guard alone else { return [light].compactMap(\.self) }
-    return [light, await dark("\(Camera.first), in dark mode")].compactMap(\.self)
+    return [light, await other(Camera.first)].compactMap(\.self)
   }
 
   func used() async -> [Picture] {
     defer { close() }
     var all = [await picture("In use")]
     if scrollDown() { all.append(await picture("In use, scrolled to the end")); scrollUp() }
-    all.append(await dark("In use, in dark mode"))
+    all.append(await other("In use"))
     if home.tree.kind == "Tabs" {
       for tab in home.tree.kids.dropFirst().prefix(3) {
         app.pose(home, tab: tab.id)
@@ -115,12 +115,13 @@ private final class Studio {
     return all.compactMap(\.self)
   }
 
-  /// Nil for an app that looks the same day and night.
-  private func dark(_ title: String) async -> Picture? {
+  /// The look the phone isn't in right now. Nil for an app that looks the same day and night.
+  private func other(_ title: String) async -> Picture? {
     guard app.theme.scheme == nil else { return nil }
-    window.overrideUserInterfaceStyle = window.traitCollection.userInterfaceStyle == .dark ? .light : .dark
+    let isNight = window.traitCollection.userInterfaceStyle == .dark
+    window.overrideUserInterfaceStyle = isNight ? .light : .dark
     defer { window.overrideUserInterfaceStyle = .unspecified }
-    return await picture(title)
+    return await picture("\(title), in \(isNight ? "light" : "dark") mode")
   }
 
   private func picture(_ title: String) async -> Picture? {

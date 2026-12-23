@@ -12,6 +12,8 @@ nonisolated struct Maker {
     /// When changing an app: what it is now, its data, and anything that went wrong on screen.
     var code: String?
     var state: String?
+    /// True if that data has things in it the agent isn't allowed to look at. The code is still tried with it.
+    var isPrivate = false
     var problem: Problem?
     var earlier: [String] = []
     /// What the person set by hand, in words.
@@ -34,7 +36,7 @@ nonisolated struct Maker {
   }()
 
   func make(_ job: Job, progress: @escaping @Sendable (Progress) async -> Void) async throws -> Made {
-    var messages = [Message(role: .user, text: Self.opening(job), pictures: agent.sees ? [job.view].compactMap(\.self) : [])]
+    var messages = [Message(role: .user, text: Self.opening(job), pictures: agent.sees ? [job.view].compactMap(\.self) : [])], isBlind = false
     var last: Made?, seen: [Checker.Look] = [], attempt = 1, looks = 0, status = Progress()
     // Once a version works, nothing that goes wrong later can take it away.
     var good: Made?, sittings = 0, slips = 0
@@ -63,18 +65,21 @@ nonisolated struct Maker {
           case .finished(let record): raw = record
           }
         }
+        // A stream that's cancelled just ends. Half a reply isn't one to answer.
+        try Task.checkCancellation()
       } catch {
         if error is CancellationError || Task.isCancelled { throw CancellationError() }
         let refused = if case .server = error as? AgentError { !messages.allSatisfy(\.pictures.isEmpty) } else { false }
         if refused { agent.shut() }
         if let good { return good }
         // It may only be the picture it can't take.
-        guard refused, !agent.sees else { throw error }
+        guard refused else { throw error }
+        isBlind = true
         messages = messages.map { var words = $0; words.pictures = []; return words }
         continue
       }
       messages.append(Message(role: .assistant, text: text, raw: raw))
-      guard let (note, code, missed) = Self.split(text, over: last?.code ?? job.code) else {
+      guard let (note, code, missed, cut) = Self.split(text, over: last?.code ?? job.code) else {
         // Nothing to fix, in its own words.
         if let good { return good }
         if let service = Self.block("connect", in: text) { throw AgentError.needs(service.body.trimmingCharacters(in: .whitespacesAndNewlines), service.note) }
@@ -92,11 +97,12 @@ nonisolated struct Maker {
         continue
       }
       attempt += 1
-      if !missed.isEmpty {
+      if !missed.isEmpty || cut != nil {
         if good != nil { slips += 1 }
         if let good, slips > 1 { return good }
         let lines = missed.prefix(4).map { "```\n\($0.old.prefix(300))\n```" }.joined(separator: "\n")
-        messages.append(Message(role: .user, text: "Nothing changed, because these lines aren't in the code exactly once:\n\n\(lines)\n\nSend all of your edits again with those lines copied from the code as it is now, or send that block whole."))
+        let why = [cut.map { "your reply stops inside its last block, \($0)." }, missed.isEmpty ? nil : "these lines aren't in the code exactly once, or their edit stops before its >>>>>>>:\n\n\(lines)"].compactMap(\.self).joined(separator: " Also, ")
+        messages.append(Message(role: .user, text: "Nothing changed, because \(why)\n\nSend everything again. In edits, copy the lines from the code as it is now, or send that block whole."))
         continue
       }
       status.checking = true
@@ -106,7 +112,7 @@ nonisolated struct Maker {
       var made = Made(code: code, note: last?.note ?? note, checked: checked)
       if checked.problems.isEmpty {
         if good != nil { made.retouched = last?.retouched ?? note }
-        guard sittings < Self.sittings, agent.sees else { return made }
+        guard sittings < Self.sittings, agent.sees, !isBlind else { return made }
         status.checking = false; status.fixing = 0; status.sitting = .posing
         await progress(status)
         let pictures = await shoot(made)
@@ -221,7 +227,10 @@ nonisolated struct Maker {
   static func opening(_ job: Job) -> String {
     guard let code = job.code else { return job.request }
     var parts = ["This is the app now:\n\n\(Source(code).fenced)"]
-    if let state = job.state { parts.append("The person's saved data\(state.count > 4_000 ? ", cut short" : ""):\n\n```json\n\(state.prefix(4_000))\n```") }
+    if job.isPrivate, let state = job.state {
+      let shape = (try? JSONDecoder().decode(JSON.self, from: Data(state.utf8)))?.blank.text ?? "{}"
+      parts.append("The person's saved data has things in it from a service they haven't let you look at, so this is only its shape, emptied:\n\n```json\n\(shape.prefix(4_000))\n```")
+    } else if let state = job.state { parts.append("The person's saved data\(state.count > 4_000 ? ", cut short" : ""):\n\n```json\n\(state.prefix(4_000))\n```") }
     if !job.earlier.isEmpty { parts.append("What they asked for before, oldest first:\n" + job.earlier.map { "- \($0)" }.joined(separator: "\n")) }
     if let arranged = job.arranged { parts.append("They arranged some of it by hand, and the phone puts that on top of your code:\n\(arranged)") }
     if job.view != nil { parts.append("The picture is what they had in front of them when they asked. A line drawn on it by hand in orange points at what they mean.") }
@@ -233,8 +242,8 @@ nonisolated struct Maker {
   /// Splits a reply into what to tell the person and the code. If there are several blocks, the last whole app wins,
   /// and edits go on top of it. `missed` has the ones that couldn't be made.
   /// The sketch never counts, even when the reply was cut off after it. A script or page that isn't in the reply
-  /// stays as it is in `old`.
-  static func split(_ reply: String, over old: String? = nil) -> (note: String, code: String, missed: [Edits.Edit])? {
+  /// stays as it is in `old`. `cut` is the start of a last block that never ends.
+  static func split(_ reply: String, over old: String? = nil) -> (note: String, code: String, missed: [Edits.Edit], cut: String?)? {
     let lines = reply.components(separatedBy: "\n")
     let fences = lines.indices.filter { lines[$0].hasPrefix("```") }
     var source = old.map(Source.init) ?? Source(script: ""), found = false, missed: [Edits.Edit] = []
@@ -243,13 +252,14 @@ nonisolated struct Maker {
       if lines[fences[i]].hasPrefix("```edit") {
         let edits = Edits(body)
         missed += edits.apply(to: &source)
-        found = found || !edits.all.isEmpty
+        found = found || !edits.all.isEmpty || !edits.broken.isEmpty
       } else if let page = Source.page(lines[fences[i]]) { source.pages[page] = body; found = true }
       else if body.contains("app(") { source.script = body; found = true }
     }
     guard found, !source.script.isEmpty else { return nil }
     // A page the script no longer names is gone.
     source.pages = source.pages.filter { source.script.contains($0.key) }
-    return (lines[..<fences[0]].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), source.text, missed)
+    let last = fences.count % 2 == 1 ? lines[fences[fences.count - 1]].trimmingCharacters(in: .whitespaces) : "```"
+    return (lines[..<fences[0]].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), source.text, missed, last == "```" ? nil : String(last.dropFirst(3)))
   }
 }

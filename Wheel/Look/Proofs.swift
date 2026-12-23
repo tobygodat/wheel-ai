@@ -27,7 +27,7 @@ struct Proofs: View {
         .frame(height: height)
         VStack(spacing: 2) {
           Text(title).font(.subheadline.weight(.medium)).contentTransition(.opacity)
-          Text(title.hasPrefix(Camera.first) ? "Swipe back to see it in use." : "With made-up data. Yours starts empty.").font(.footnote).foregroundStyle(.secondary)
+          Text(!title.hasPrefix(Camera.first) ? "With made-up data. Yours starts empty." : pictures.first?.title == Camera.first ? "The agent is still looking it over." : "Swipe back to see it in use.").font(.footnote).foregroundStyle(.secondary)
         }.multilineTextAlignment(.center).lineLimit(1).padding(.horizontal, 24).animation(.smooth, value: place)
       }
       .padding(.top, 14).frame(maxWidth: .infinity)

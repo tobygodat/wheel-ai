@@ -54,13 +54,13 @@ The time left comes from how fast the agent is writing and how long its other ap
 
 ## Looking it over
 
-Code that runs can still look wrong, and the agent can't tell from the code. So once a new app works, wheel.ai takes pictures of its real screens: in use, scrolled to the end, in the dark, each kind of screen it opens, and the first time it's opened. The agent looks at them, fixes what's off, and gets one more look to see whether the fixes came out right.
+Code that runs can still look wrong, and the agent can't tell from the code. So once a new app works, wheel.ai takes pictures of its real screens: in use, scrolled to the end, in light and dark, each kind of screen it opens, and the first time it's opened. The agent looks at them, fixes what's off, and gets one more look to see whether the fixes came out right.
 
 ![A trivia scoreboard whose longest team name is cut off, the same one after the agent saw that, the leader circled with a finger, and the leader with a crown and how far ahead they are](assets/looking.png)
 
 You can swipe through the same pictures under **App** while it does. **Open Now** takes the app as it is. Anything the agent improves after that waits behind a **Show** button, so nothing moves while you're using it.
 
-The pictures go to the agent's company. For a new app they show data the agent made up, and none of it ends up in your app. For a change they show your own data, which the agent already gets with the code. An agent that can't see pictures skips all this.
+The pictures go to the agent's company. For a new app they show data the agent made up, and none of it ends up in your app. For a change they show your own data. The start of that already goes with the code. An agent that can't see pictures skips all this.
 
 ## Changing an app
 
@@ -78,7 +78,7 @@ Apps can use the services you connect: Linear, Notion, Todoist, Airtable and nin
 
 - **Reading.** An app asks once per service, then loads when you open it or pull down.
 - **Changing.** Each tool that can change something asks once more, and only runs right after you tap.
-- **Your agent.** It can look at a few real items while it writes an app, if you allow it for that service. Those items go to the agent's company.
+- **Your agent.** It can look at a few real items while it writes an app, if you allow it for that service. Those items go to the agent's company. If you don't, changing an app that uses the service sends no pictures of it, and only the shape of what it has saved.
 
 ![A tasks app asking to read a service, listing what is due today, asking to change something, and a task ticked off](assets/tasks.png)
 

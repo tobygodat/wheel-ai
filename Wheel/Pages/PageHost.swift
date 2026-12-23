@@ -14,6 +14,7 @@ import WebKit
   @ObservationIgnored var send: (String, JSON, Bool) -> Void = { _, _, _ in }
   @ObservationIgnored var leave: (String) -> Void = { _ in }
   @ObservationIgnored var failed: (Problem) -> Void = { _ in }
+  @ObservationIgnored var feel: (String) -> Void = { _ in }
   /// Something the page tried to load and wasn't allowed to.
   @ObservationIgnored var blocked: (String) -> Void = { _ in }
   @ObservationIgnored private var data: JSON
@@ -76,7 +77,7 @@ import WebKit
       guard let name = message["name"]?.string, let value = try? JSONDecoder().decode(JSON.self, from: Data((message["value"]?.string ?? "null").utf8)) else { return }
       send(name, value, view.touched > .now.addingTimeInterval(-2))
     case "link": if view.touched > .now.addingTimeInterval(-2), let address = message["name"]?.string { leave(address) }
-    case "haptic": Haptic.play(message["name"]?.string ?? "light")
+    case "haptic": feel(message["name"]?.string ?? "light")
     // Something as tall as its own frame would otherwise keep growing.
     case "height": height = min(message["height"]?.number ?? 0, 4000)
     case "ready":

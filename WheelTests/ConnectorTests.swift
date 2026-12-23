@@ -237,6 +237,36 @@ private func linear() throws -> Connector { Connector(id: "linear", name: "Linea
     }
   }
 
+  /// "Agent can look at it" is off until the person turns it on, and that counts for changes as well.
+  @Test func anAppWithAPrivateServiceIsChangedUnseen() async throws {
+    let file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+    try JSONEncoder().encode([Connector(id: "linear", name: "Linear", url: URL(string: "https://apps.test/mcp")!)]).write(to: file)
+    let connectors = Connectors(file: file), root = URL.temporaryDirectory.appending(path: "Apps \(UUID().uuidString)"), library = Library(root: root, connectors: connectors)
+    let plain = "app({ name: \"Ok\", icon: { symbol: \"plus\" }, state: { rows: [] }, view: (s) => Screen(\"Ok\", ...s.rows.map((r) => Text(r.title))) })"
+    try library.add(.init(code: plain, note: "", checked: await Checker.check(code: plain, state: nil)), to: "a", request: "my issues")
+    try Data(#"{"rows":[{"title":"Fire Bob"},{"title":"Hire Ann"}]}"#.utf8).write(to: root.appending(path: "a/state.json"))
+    let app = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: root.appending(path: "a/app.json")))
+    guard case .object(var fields) = app else { return }
+    fields["allowedSites"] = .array([.string("linear/create_issue")])
+    try Data(JSON.object(fields).text.utf8).write(to: root.appending(path: "a/app.json"))
+
+    let again = Library(root: root, connectors: connectors), view = Picture(title: "Now", jpeg: Data([1])), done = "Done.\n\n```js\n\(plain)\n```"
+    let seer = Seer([done, done, "Looks good."])
+    #expect(again.isPrivate("a"))
+    again.change("a", "bigger", view: view, with: seer)
+    await again.jobs["a"]?.task?.value
+    #expect(seer.heard.count == 1 && seer.heard.joined().allSatisfy(\.pictures.isEmpty))
+    #expect(seer.heard[0][0].text.contains(#"{"rows":[{"title":""}]}"#) && !seer.heard[0][0].text.contains("Bob"))
+    #expect(again["a"]?.versions.count == 2)
+
+    connectors.allowLooking(true, at: "linear")
+    #expect(!again.isPrivate("a"))
+    again.change("a", "bigger", view: view, with: seer)
+    await again.jobs["a"]?.task?.value
+    #expect(seer.heard[1][0].pictures == [view] && seer.heard[1][0].text.contains("Fire Bob"))
+    again.delete("a")
+  }
+
   /// Plenty of services never label their tools. Those still count as changes, but the question doesn't claim they are.
   @Test func anUnlabelledToolIsNotCalledAChange() async throws {
     try await Web.$session.withValue(Service.session) {
@@ -312,5 +342,17 @@ private func linear() throws -> Connector { Connector(id: "linear", name: "Linea
   @Test func appsMadeBeforeConnectorsStillOpen() throws {
     let old = #"{"id":"a","name":"A","symbol":"plus","color":"red","glance":"","created":0,"current":1,"versions":[],"allowedSites":["api.test.com"]}"#
     #expect(try JSONDecoder().decode(AppRecord.self, from: Data(old.utf8)).allowed == ["api.test.com"])
+  }
+}
+
+/// Answers from a list, and can be shown pictures.
+private nonisolated final class Seer: Agent, @unchecked Sendable {
+  let company = "Test"
+  var replies: [String], heard: [[Message]] = []
+  init(_ replies: [String]) { self.replies = replies }
+  func reply(system: String, messages: [Message]) -> AsyncThrowingStream<Piece, Error> {
+    heard.append(messages)
+    let text = replies.removeFirst()
+    return AsyncThrowingStream { $0.yield(.text(text)); $0.yield(.finished(raw: nil)); $0.finish() }
   }
 }

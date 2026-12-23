@@ -39,6 +39,18 @@ nonisolated enum JSON: Codable, Hashable, Sendable {
   var bool: Bool? { switch self { case .bool(let v): v; case .number(let v): v != 0; default: nil } }
   var array: [JSON]? { if case .array(let v) = self { v } else { nil } }
 
+  /// The same shape with nothing in it: one of each list, and no words or numbers.
+  var blank: JSON {
+    switch self {
+    case .null: .null
+    case .bool: .bool(false)
+    case .number: .number(0)
+    case .string: .string("")
+    case .array(let v): .array(v.prefix(1).map(\.blank))
+    case .object(let v): .object(v.mapValues(\.blank))
+    }
+  }
+
   var text: String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

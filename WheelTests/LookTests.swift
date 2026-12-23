@@ -37,6 +37,14 @@ struct SampleTests {
     #expect(app.tree?.all("Text").first?.string("text") == "Add the first book.")
   }
 
+  /// Drawing it used to crash wheel.ai, and nothing looked wrong with the code.
+  @Test func tabsThatDependOnTheDataAreCaught() async throws {
+    let code = "app({ name: \"Trips\", icon: { symbol: \"map\" }, state: { trips: [] }, view: (s) => Tabs(s.trips.map((t) => Tab(t.name, { symbol: \"map\" }, Screen(t.name)))) })"
+    let problems = await Checker.check(code: code, state: nil).problems
+    #expect(problems.count == 1 && problems[0].hasPrefix("Tabs has no Tab in it"))
+    #expect(MiniApp(code: code, state: nil, tint: .blue).isDrawn)
+  }
+
   @Test func eachKindOfScreenIsOpenedOnce() async throws {
     let used = try #require(await Checker.check(code: shelf, state: nil).used)
     #expect(used.screens.sorted() == ["Book 1", "New book"])
@@ -58,6 +66,17 @@ struct SampleTests {
     #expect(UIImage(data: pictures[0].jpeg)?.cgImage?.colorSpace?.name == CGColorSpace.sRGB)
     // The hidden windows are gone again.
     #expect(UIApplication.shared.connectedScenes.flatMap { ($0 as? UIWindowScene)?.windows ?? [] }.allSatisfy { $0.windowLevel >= .normal || $0.isHidden })
+  }
+
+  /// The first picture is how the person will see it. The other look has to say which one it is.
+  @Test func aPhoneThatIsDarkHasALightPictureToo() async throws {
+    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    scene.traitOverrides.userInterfaceStyle = .dark
+    defer { scene.traitOverrides.remove(UITraitUserInterfaceStyle.self) }
+    let checked = await Checker.check(code: shelf, state: nil)
+    let pictures = await Camera.shoot(shelf, fresh: nil, used: checked.used), light = try #require(pictures.first { $0.title == "In use, in light mode" })
+    #expect(!pictures.contains { $0.title.contains("dark") })
+    #expect(try brightness(pictures[0]) < 0.3 && brightness(light) > 0.8)
   }
 
   /// It's up when the request was just typed, and belongs to the composer.
@@ -172,10 +191,19 @@ struct SittingTests {
     #expect(judge.sees == false)
   }
 
+  /// Some models can't see and don't say so until they're sent a picture.
+  @Test func anyAgentGetsASecondTryWithoutThePicture() async throws {
+    let judge = Judge([.failure(.server("no images")), .success(reply(code("two")))])
+    judge.canBeShut = false
+    #expect(try await make(judge, .init(request: "bigger", code: code("one"), view: picture)).code == code("two"))
+    #expect(judge.heard.map { $0[0].pictures.count } == [1, 0])
+  }
+
   @Test func anErrorThatIsNotAboutPicturesIsPassedOn() async {
-    let judge = Judge([.failure(.server("broken"))])
+    let judge = Judge([.failure(.server("broken")), .failure(.server("broken"))])
     judge.canBeShut = false
     await #expect(throws: AgentError.server("broken")) { try await make(judge, .init(request: "bigger", code: code("one"), view: picture)) }
+    #expect(judge.replies.isEmpty)
   }
 }
 
@@ -226,6 +254,108 @@ struct TakingTests {
     try await Task.sleep(for: .milliseconds(200))
     #expect(shown() == "four" && !app.offered)
     library.delete("a")
+  }
+
+  /// Going back means they didn't like it, so a nicer version of it isn't wanted either.
+  @Test func goingBackIsNotUndoneByTouchUps() async throws {
+    let library = Library(root: .temporaryDirectory.appending(path: "Apps \(UUID().uuidString)")), agent = Slow([reply(code("two")), reply(code("three")), "Looks good."])
+    try library.add(.init(code: code("one"), note: "", checked: await Checker.check(code: code("one"), state: nil)), to: "a", request: "a thing")
+    let app = try #require(library.open("a")), shown = { app.tree?.first { $0.kind == "Text" }?.string("text") }
+    library.change("a", "say two", with: agent)
+    agent.go()
+    try await until(within: 10) { library.jobs["a"]?.isExtra == true }
+    let work = library.jobs["a"]?.task
+    await library.use(version: 1, of: "a")
+    #expect(library.jobs["a"] == nil)
+    agent.go(); agent.go()
+    await work?.value
+    #expect(library["a"]?.current == 1 && library["a"]?.versions.count == 2 && shown() == "one" && !app.offered)
+    library.delete("a")
+  }
+
+  @Test func requestsInLineOutliveTheNextChange() async throws {
+    let library = Library(root: .temporaryDirectory.appending(path: "Apps \(UUID().uuidString)")), code = code
+    let words = ["say two", "say three", "say four"], codes = words.map { reply(code($0)) }
+    let agent = Quick { messages in
+      let asked = words.firstIndex { messages[0].text.hasSuffix($0) } ?? 0
+      guard messages.last?.pictures.isEmpty == false else { return codes[asked] }
+      // The first is looked at for as long as it takes to ask for something else.
+      if asked == 0 { try? await Task.sleep(for: .seconds(60)) }
+      return "Looks good."
+    }
+    try library.add(.init(code: code("one"), note: "", checked: await Checker.check(code: code("one"), state: nil)), to: "a", request: "a thing")
+    library.change("a", "say two", with: agent)
+    library.ask("a", "say four", with: agent)
+    try await until(within: 10) { library.jobs["a"]?.isExtra == true }
+    library.change("a", "say three", with: agent)
+    #expect(library.jobs["a"]?.bench.asks == ["say four"])
+    try await until(within: 30) { library["a"]?.versions.count == 4 && library.jobs["a"] == nil }
+    #expect(library["a"]?.versions.map(\.request) == ["a thing", "say two", "say three", "say four"])
+    library.delete("a")
+  }
+
+  @Test func aNewAppIsKeptFromTheMomentItWorks() async throws {
+    let root = URL.temporaryDirectory.appending(path: "Apps \(UUID().uuidString)"), library = Library(root: root), agent = Slow([reply(code("one")), "Looks good."])
+    let id = library.make("a thing", with: agent)
+    agent.go()
+    try await until(within: 10) { library.jobs[id]?.passed != nil }
+    // As if wheel.ai had just been quit and opened again.
+    let later = Library(root: root)
+    #expect(library[id] == nil && later[id]?.versions.map(\.request) == ["a thing"])
+    #expect(later.open(id)?.tree?.first { $0.kind == "Text" }?.string("text") == "one")
+    library.take(id)
+    #expect(library[id]?.versions.count == 1 && library[id]?.current == 1)
+    library.delete(id)
+
+    let other = library.make("a thing", with: Slow([reply(code("one"))]))
+    library.cancel(other)
+    let stopped = Slow([reply(code("one")), "Looks good."]), third = library.make("a thing", with: stopped)
+    stopped.go()
+    try await until(within: 10) { library.jobs[third]?.passed != nil }
+    library.cancel(third)
+    #expect(Library(root: root).apps.isEmpty)
+  }
+
+  /// The change resets a part once. What they do to that part afterwards is theirs.
+  @Test func touchUpsLeaveNewArrangementsAlone() async throws {
+    let reset = { (word: String) in self.code(word).replacing("view:", with: "resetLook: [\"Best sets\"], view:") }
+    let library = Library(root: .temporaryDirectory.appending(path: "Apps \(UUID().uuidString)")), agent = Slow([reply(reset("two")), reply(reset("three")), "Looks good."])
+    var hidden = Arrangement(), large = Arrangement()
+    hidden.parts["Best sets"] = .init(hidden: true)
+    large.parts["Best sets"] = .init(size: 1.5)
+    try library.add(.init(code: code("one"), note: "", checked: await Checker.check(code: code("one"), state: nil)), to: "a", request: "a thing")
+    library.keep(hidden, for: "a")
+    library.change("a", "show my best sets", with: agent)
+    agent.go()
+    try await until(within: 10) { library.jobs["a"]?.isExtra == true }
+    #expect(library["a"]?.arrangement?.parts.isEmpty == true)
+    library.keep(large, for: "a")
+    let work = library.jobs["a"]?.task
+    agent.go(); agent.go()
+    await work?.value
+    #expect(library["a"]?.versions.count == 3 && library["a"]?.arrangement == large)
+    library.delete("a")
+  }
+
+  /// A keyboard or sheet held the change back. Its touch-ups shouldn't put it behind a button.
+  @Test func touchUpsToAChangeThatIsStillWaitingGoInWithIt() async throws {
+    let app = MiniApp(code: shelf, state: nil, tint: .blue)
+    app.send(try #require(app.tree?.slots["toolbar"]?.first), "tap")
+    app.replace(code: shelf.replacing("Add the first book.", with: "Nothing here yet."))
+    app.offer(code: shelf.replacing("Add the first book.", with: "Nothing here so far."))
+    #expect(!app.offered && app.next != nil)
+    app.send(try #require(app.tree?.all("Sheet").first), "close")
+    try await until { app.next == nil }
+    #expect(app.tree?.all("Text").first?.string("text") == "Nothing here so far.")
+  }
+
+  @Test func theNewColorWaitsWithTheRest() async throws {
+    let app = MiniApp(code: shelf, state: nil, tint: .blue)
+    app.offer(code: shelf) { app.tint = .red }
+    #expect(app.tint == .blue)
+    app.accept()
+    try await until { app.next == nil }
+    #expect(app.tint == .red)
   }
 
   @Test func newCodeWaitsForAnOpenSheet() async throws {
@@ -283,6 +413,18 @@ struct TakingTests {
 }
 
 private nonisolated final class Flag: @unchecked Sendable { var isUp = false }
+
+/// Works out each answer from what it's asked.
+private nonisolated struct Quick: Agent {
+  let company = "Test"
+  let answer: @Sendable ([Message]) async -> String
+  func reply(system: String, messages: [Message]) -> AsyncThrowingStream<Piece, Error> {
+    AsyncThrowingStream { out in
+      let task = Task { out.yield(.text(await answer(messages))); out.yield(.finished(raw: nil)); out.finish() }
+      out.onTermination = { _ in task.cancel() }
+    }
+  }
+}
 
 /// Holds each answer back until it's told to go.
 private nonisolated final class Slow: Agent, @unchecked Sendable {
@@ -347,6 +489,22 @@ struct EditTests {
   @Test(arguments: ["const z = 1;", "Sky", "", "const"]) func linesThatAreNotThereOnceAreMissed(line: String) throws {
     let split = try #require(Maker.split(reply("<<<<<<<\n\(line)\n=======\nx\n>>>>>>>"), over: old))
     #expect(split.missed.map(\.old) == [line] && split.code == old)
+  }
+
+  /// The good edit beside it would otherwise go in, and the person would hear that everything had.
+  @Test(arguments: ["<<<<<<<\n  high\n=======\n  low", "<<<<<<<\n  high\n  low\n>>>>>>>"]) func anEditWithoutAnEndIsMissed(edit: String) throws {
+    let good = "<<<<<<<\nconst a = 1;\n=======\nconst a = 5;\n>>>>>>>"
+    for edits in [[good, edit], [edit, good]] {
+      let split = try #require(Maker.split(reply(edits.joined(separator: "\n")), over: old))
+      #expect(split.missed.count == 1 && split.missed[0].old.hasPrefix("  high"))
+    }
+  }
+
+  @Test func aReplyThatStopsInsideABlockIsNoticed() throws {
+    let script = "Done.\n\n```js\napp({ name: \"Sky\" }); // Sky\n```\n"
+    #expect(try #require(Maker.split(script)).cut == nil)
+    #expect(try #require(Maker.split(script + "\n```html Sky\n<p>hi")).cut == "html Sky")
+    #expect(try #require(Maker.split(script + "```")).cut == nil)
   }
 
   @Test func theAgentHearsWhichLinesItGotWrong() async throws {

@@ -91,6 +91,8 @@ import SwiftUI
     guard !isBusy || problem != nil else { next = code; return }
     let before = paths
     next = nil
+    dressing?()
+    dressing = nil
     self.code = code
     source = Source(code)
     withAnimation(.smooth) {
@@ -103,7 +105,14 @@ import SwiftUI
   }
 
   /// New code the person didn't ask for just now. It waits until they say so, or until they next open the app.
-  func offer(code: String) { next = code; offered = true }
+  /// `dress` puts on the color and arrangement that go with it.
+  func offer(code: String, dress: @escaping () -> Void = {}) {
+    // The change they did ask for may still be waiting for a sheet to close. This is that change, only better.
+    offered = next == nil || offered
+    dressing = dress
+    if problem == nil { next = code } else { replace(code: code) }
+  }
+  @ObservationIgnored private var dressing: (() -> Void)?
   private(set) var offered = false
   func accept() { offered = false; catchUp() }
   private func catchUp() {
@@ -131,8 +140,8 @@ import SwiftUI
 
   /// False while a web page on the screen in front is still on its way, or hasn't been asked for yet.
   var isDrawn: Bool {
-    guard let drawn else { return true }
-    let front = drawn.screens.isEmpty ? [drawn.tree.kids.first { $0.id == tab } ?? (drawn.tree.kind == "Tabs" ? drawn.tree.kids[0] : drawn.tree)] : Array(drawn.screens.values)
+    guard let tree else { return true }
+    let front = screens.isEmpty ? [tree.kind == "Tabs" ? tree.kids.first { $0.id == tab } ?? tree.kids.first ?? tree : tree] : Array(screens.values)
     return front.flatMap { $0.all("Page") }.allSatisfy { source.pages[$0.string("text") ?? ""] == nil || pages[$0.id]?.ready == true }
   }
 
@@ -182,6 +191,8 @@ import SwiftUI
     }
     page.leave = { [weak self] in self?.lastTap = .now; self?.leave(for: $0) }
     page.failed = { [weak self] in self?.stop($0) }
+    // Nobody is holding the phone for an app that's having its picture taken.
+    if !isPosing { page.feel = Haptic.play }
     pages[id] = page
     return page
   }

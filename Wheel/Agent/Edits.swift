@@ -4,22 +4,26 @@ import Foundation
 nonisolated struct Edits {
   struct Edit: Equatable { var old: String, new: String }
   private(set) var all: [Edit] = []
+  /// Edits without a middle or an end. There's no telling what was meant.
+  private(set) var broken: [Edit] = []
 
   /// Reads one ```edit block. Anything outside the markers is ignored.
   init(_ body: String) {
     var old: [String] = [], new: [String] = [], place = 0
+    func drop() { if place > 0 { broken.append(Edit(old: old.joined(separator: "\n"), new: new.joined(separator: "\n"))) } }
     for line in body.components(separatedBy: "\n") {
       let mark = line.trimmingCharacters(in: .whitespaces)
-      if mark.hasPrefix("<<<<<<<") { (old, new, place) = ([], [], 1) }
+      if mark.hasPrefix("<<<<<<<") { drop(); (old, new, place) = ([], [], 1) }
       else if place == 1, mark.hasPrefix("=======") { place = 2 }
       else if place == 2, mark.hasPrefix(">>>>>>>") { all.append(Edit(old: old.joined(separator: "\n"), new: new.joined(separator: "\n"))); place = 0 }
       else if place == 1 { old.append(line) } else if place == 2 { new.append(line) }
     }
+    drop()
   }
 
-  /// Makes the changes in the script or whichever page has those lines. Returns the edits that fit nowhere, or in more than one place.
+  /// Makes the changes in the script or whichever page has those lines. Returns the edits that fit nowhere or in more than one place, and the broken ones.
   func apply(to source: inout Source) -> [Edit] {
-    var missed: [Edit] = []
+    var missed = broken
     for edit in all {
       let texts = [(nil as String?, source.script)] + source.pages.map { ($0.key, $0.value) }
       let found = texts.flatMap { name, text in Self.places(of: edit.old, in: text).map { (name, text, $0) } }

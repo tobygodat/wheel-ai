@@ -214,6 +214,7 @@
         const all = [];
         const walk = (n) => { all.push(n); n.kids.forEach(walk); Object.values(n.slots).forEach((s) => s.forEach(walk)); };
         const page = JSON.parse(commit());
+        if (page.tree.kind === "Tabs" && !page.tree.kids.length) problems.add("Tabs has no Tab in it, so there's nothing on the screen. Its tabs have to be there whatever the data is.");
         walk(page.tree); Object.values(page.screens).forEach(walk);
         for (const n of all) {
           const screen = page.screens[n.id];

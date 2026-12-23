@@ -32,7 +32,7 @@ struct AppScreen: View {
         Making(job: making, ready: record != nil, front: front, open: { library.take(id); reveal() }, retry: retry, connect: connect,
                ask: { ask($0) }, leave: { router.showLibrary() })
       } else if let app, let record {
-        Group { if let problem = app.problem { broken(app, problem, job) } else if let tree = app.tree { running(app, tree, record) } }
+        Group { if let problem = app.problem { broken(app, problem, job?.isExtra == true ? nil : job) } else if let tree = app.tree { running(app, tree, record) } }
           .modifier(EdgeMenu(items: menu(record, job), busy: job.map { $0.isExtra ? "Looking it over" : $0.words }, tint: app.tint, hidden: app.arranging, news: $news, show: app.offered ? { app.accept() } : nil))
           .ignoresSafeArea(.keyboard, edges: shot == nil ? [] : .bottom).accessibilityHidden(shot != nil)
           .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in app.isTyping = true }
@@ -139,7 +139,7 @@ struct AppScreen: View {
   /// Asks what to change, with a picture of the screen to point at if the agent can see it.
   private func wonder() {
     guard let agent = connection.agent else { sheet = .connect; return }
-    guard agent.sees, app?.problem == nil, let picture = Camera.snap(app?.theme.scheme) else { sheet = .change; return }
+    guard agent.sees, !library.isPrivate(id), app?.problem == nil, let picture = Camera.snap(app?.theme.scheme) else { sheet = .change; return }
     shot = picture
   }
 

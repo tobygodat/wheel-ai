@@ -27,8 +27,9 @@ import SwiftUI
     /// A version that works, there for the taking while the agent looks it over.
     fileprivate(set) var passed: Maker.Made?
     fileprivate(set) var passedAt: Date?
-    /// That version, once the person has it.
+    /// That version, once the person has it, and its number.
     fileprivate var taken: Maker.Made?
+    fileprivate var landed: Int?
     /// True once they have what they asked for, and only the look is still being worked on.
     var isExtra: Bool { taken != nil }
     /// The length of its longest reply before the looking over, for telling how long the next app takes.
@@ -90,10 +91,18 @@ import SwiftUI
   /// `view` is a picture of what the person has in front of them, for the agent.
   func change(_ id: String, _ request: String, problem: Problem? = nil, view: Picture? = nil, with agent: any Agent) {
     guard let app = self[id] else { return }
-    let job = Job(id: id, request: request, isNew: false, sees: agent.sees, problem: problem), code = code(id, app.current)
+    let job = Job(id: id, request: request, isNew: false, sees: agent.sees, problem: problem), code = code(id, app.current), view = isPrivate(id) ? nil : view
     job.plan = Reader.parts(in: Substring(Source(code ?? "").script))
-    start(job, Maker.Job(request: request, code: code, state: state(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: app.arrangement?.brief, view: view), agent)
+    // What was asked for while the last one was being worked on still comes after this.
+    job.bench.asks = jobs[id]?.bench.asks ?? []
+    start(job, Maker.Job(request: request, code: code, state: state(id), isPrivate: isPrivate(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: app.arrangement?.brief, view: view), agent)
     job.view = view
+  }
+
+  /// True if the app reads a service the agent isn't allowed to look at. Then neither its screens nor its data go to the agent.
+  func isPrivate(_ id: String) -> Bool {
+    guard let app = self[id], let connectors else { return false }
+    return connectors.all.contains { one in !one.agentCanLook && app.allowed.contains { $0 == one.id || $0.hasPrefix(one.id + "/") } }
   }
 
   func retry(_ job: Job, with agent: any Agent) {
@@ -104,7 +113,6 @@ import SwiftUI
       start(again, Maker.Job(request: job.request), agent)
     } else {
       change(job.id, job.request, problem: job.problem, view: job.view, with: agent)
-      jobs[job.id]?.bench.asks = job.bench.asks
     }
   }
 
@@ -113,7 +121,12 @@ import SwiftUI
     if let job = jobs[id], job.error == nil, job.taken == nil { job.bench.asks.append(request) } else { change(id, request, with: agent) }
   }
 
-  func cancel(_ id: String) { jobs.removeValue(forKey: id)?.task?.cancel() }
+  func cancel(_ id: String) {
+    guard let job = jobs.removeValue(forKey: id) else { return }
+    job.task?.cancel()
+    // It may have been put away already, in case wheel.ai quit.
+    if job.isNew, self[id] == nil { try? FileManager.default.removeItem(at: folder(id)) }
+  }
 
   private func start(_ job: Job, _ work: Maker.Job, _ agent: any Agent) {
     cancel(job.id)
@@ -140,7 +153,8 @@ import SwiftUI
         guard !Task.isCancelled else { return }
         if job.steady { Pace.record(seconds: (job.passedAt ?? .now).timeIntervalSince(job.began), letters: job.letters, sitting: job.passedAt.map { Date.now.timeIntervalSince($0) }, pace) }
         if let taken = job.taken {
-          if made.code != taken.code { try add(.init(code: made.code, note: made.retouched ?? "", checked: made.checked), to: job.id, request: "Touch-ups after seeing it", gently: true) }
+          // They may have gone back to an older version since.
+          if made.code != taken.code, self[job.id]?.current == job.landed { try add(.init(code: made.code, note: made.retouched ?? "", checked: made.checked), to: job.id, request: "Touch-ups after seeing it", gently: true) }
         } else { try add(made, to: job.id, request: job.request) }
         job.finished = true
         jobs[job.id] = nil
@@ -156,11 +170,13 @@ import SwiftUI
 
   /// Has the new version's pictures taken, looking the way it will on this phone.
   private func sit(_ job: Job, _ made: Maker.Made, _ work: Maker.Job) async -> [Picture] {
+    guard !Task.isCancelled, jobs[job.id] === job, !work.isPrivate else { return [] }
     if job.taken == nil { job.passed = made }
     if job.passedAt == nil { job.passedAt = .now }
-    // Someone who asked for a change is in the app, waiting for it.
-    if !job.isNew { take(job.id) }
-    let (code, resets) = Arrangement.resets(in: made.code)
+    // Someone who asked for a change is in the app, waiting for it. A new app only has to survive wheel.ai quitting:
+    // the library finds it the next time it starts.
+    if !job.isNew { take(job.id) } else if let app = try? write(made, to: job.id, request: job.request) { store(app) }
+    let (code, resets) = resets(in: made, after: job.taken)
     var arrangement = (job.isNew ? job.bench.arrangement : self[job.id]?.arrangement) ?? Arrangement()
     arrangement.forget(resets)
     let tint = Palette.tint(arrangement.color?.over(made.checked.color) ?? made.checked.color) ?? .gray
@@ -174,7 +190,14 @@ import SwiftUI
     job.passed = nil
     do { try add(made, to: id, request: job.request) } catch { log.error("Taking \(id) early failed: \(error.localizedDescription)"); return }
     job.taken = made
+    job.landed = self[id]?.current
     job.isNew = false
+  }
+
+  /// The code without the parts it resets, and those parts, less the ones that were already reset by the version they have.
+  private func resets(in made: Maker.Made, after taken: Maker.Made?) -> (code: String, parts: [String]) {
+    let (code, parts) = Arrangement.resets(in: made.code), done = taken.map { Arrangement.resets(in: $0.code).parts } ?? []
+    return (code, parts.filter { !done.contains($0) })
   }
 
   private func follow(_ job: Job, _ progress: Maker.Progress) {
@@ -192,11 +215,25 @@ import SwiftUI
 
   /// `gently` leaves an open app as it is until the person wants the new version.
   func add(_ made: Maker.Made, to id: String, request: String, gently: Bool = false) throws {
+    let app = try write(made, to: id, request: request, after: gently ? jobs[id]?.taken : nil), code = code(id, app.current) ?? ""
+    save(app)
+    if let open = running[id] {
+      let dress = { [weak self] in
+        guard let app = self?[id], let open = self?.running[id] else { return }
+        open.tint = app.tint
+        open.wear(app.arrangement ?? .init())
+      }
+      if gently { open.offer(code: code, dress: dress) } else { dress(); open.replace(code: code) }
+    } else { Task { await refresh() } }
+  }
+
+  /// Puts a new version's code on the phone, and returns the record that points at it.
+  private func write(_ made: Maker.Made, to id: String, request: String, after taken: Maker.Made? = nil) throws -> AppRecord {
     var app = self[id] ?? AppRecord(id: id, name: "", symbol: "", color: "")
     let version = AppRecord.Version(id: (app.versions.map(\.id).max() ?? 0) + 1, request: request, note: made.note, date: .now, from: app.current)
     app.versions.append(version)
     app.current = version.id
-    let (code, resets) = Arrangement.resets(in: made.code), bench = jobs[id]?.isNew == true ? jobs[id]?.bench : nil
+    let (code, resets) = resets(in: made, after: taken), bench = jobs[id]?.isNew == true ? jobs[id]?.bench : nil
     if let bench { app.chosenIcon = bench.choice }
     if var arrangement = bench?.arrangement {
       // The sketch may have said something slightly different.
@@ -212,14 +249,14 @@ import SwiftUI
       app.pot = pot
       if let icon = bench?.icon { app.fired = app.color; hang(icon, for: id) }
     }
-    save(app)
-    if let app = self[id], let open = running[id] { open.tint = app.tint; open.wear(app.arrangement ?? .init()); gently ? open.offer(code: code) : open.replace(code: code) }
-    if running[id] == nil { Task { await refresh() } }
+    return app
   }
 
   func use(version: Int, of id: String) async {
     guard let code = code(id, version) else { return }
-    let checked = await Checker.check(code: code, state: nil)
+    // Touch-ups to the version they're leaving aren't wanted any more.
+    if let job = jobs[id], job.isExtra, job.bench.asks.isEmpty { cancel(id) }
+    let checked = await Checker.check(code: code, state: nil, alone: true)
     // Keep any icon or other edits made while this version was being checked.
     guard var app = self[id] else { return }
     app.current = version
@@ -390,6 +427,10 @@ import SwiftUI
 
   private func save(_ app: AppRecord) {
     if let i = apps.firstIndex(where: { $0.id == app.id }) { apps[i] = app } else { apps.insert(app, at: 0) }
+    store(app)
+  }
+
+  private func store(_ app: AppRecord) {
     do { try JSONEncoder().encode(app).write(to: folder(app.id).appending(path: "app.json"), options: .atomic) }
     catch { log.error("Saving \(app.id) failed: \(error.localizedDescription)") }
   }

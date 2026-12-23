@@ -32,8 +32,9 @@ nonisolated enum Checker {
   struct Look: Sendable { var tool: String; var arguments: JSON; var text: String }
 
   /// Once as a stranger would open it, and once in use: with the data already on the phone, or the agent's sample if there is none.
-  @concurrent static func check(code: String, state: String?, props: Props = Props()) async -> Checked {
-    async let used = attempt(code, inUse: state, props)
+  /// `alone` leaves out the second, for code that has been through this before.
+  @concurrent static func check(code: String, state: String?, props: Props = Props(), alone: Bool = false) async -> Checked {
+    async let used = alone ? nil : attempt(code, inUse: state, props)
     var result = await attempt(code, state: nil, props)
     // What goes wrong both times is worth saying once.
     if let used = await used {
