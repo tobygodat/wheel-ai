@@ -38,7 +38,7 @@ import SwiftUI
     /// Set when wheel.ai is the one asking.
     var decide: ((Bool) -> Void)?
     var isTrouble = false
-    /// Something wheel.ai has to say. That has to reach them, whatever happens to the app in the meantime.
+    /// Something that happened to it on another phone. That has to reach them, whatever happens to the app in the meantime.
     var isWord = false
   }
 
@@ -453,7 +453,10 @@ import SwiftUI
   }
 
   /// Something wheel.ai has to say about this app.
-  func tell(_ title: String, _ message: String) { if let later { later(title, message) } else { ask(Question(title: title, message: message, action: "", isWord: true)) } }
+  func tell(_ title: String, _ message: String) { ask(Question(title: title, message: message, action: "")) }
+
+  /// Tells them what came from another phone. If they aren't looking, that waits until they are.
+  func pass(_ title: String, _ message: String) { if let later { later(title, message) } else { ask(Question(title: title, message: message, action: "", isWord: true)) } }
   /// Takes what there is to say once nobody is looking at the app any more.
   @ObservationIgnored var later: ((_ title: String, _ message: String) -> Void)?
 

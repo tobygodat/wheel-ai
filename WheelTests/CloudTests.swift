@@ -388,7 +388,7 @@ struct CloudTests {
   @Test func somethingNewerSaysSo() async throws {
     let (sky, host, guests) = try await gathering(["a"]), a = guests[0]
     try await until { a.board.isCurrent && host.board.isCurrent }
-    let parcel = Data(#"{"format":9,"more":[]}"#.utf8), key = try Curve25519.Signing.PrivateKey(rawRepresentation: #require(host.place.key))
+    let parcel = try JSONEncoder().encode(Parcel(name: "List", symbol: "plus", color: "blue", code: list + "\n// newer")), key = try Curve25519.Signing.PrivateKey(rawRepresentation: #require(host.place.key))
     let newer = { (key: Curve25519.Signing.PrivateKey) in
       try JSONSerialization.data(withJSONObject: ["format": 2, "edition": 9, "parcel": parcel.base64EncodedString(), "signature": key.signature(for: Data("wheel.ai app 2.0 9\n".utf8) + parcel).base64EncodedString(), "more": [Int]()])
     }
@@ -814,7 +814,7 @@ struct CloudTests {
     theirs.wake()
     try await until { theirs[id]?.unsaid?.count == 1 }
     // Opening it without the person doesn't count as having said so.
-    _ = theirs.open(id, unseen: true)
+    _ = theirs.open(id)
     theirs.close(id)
     let again = try #require(theirs.open(id)), isAsked = { (app: MiniApp) in app.question?.title == "What you did didn't fit" }
     #expect(isAsked(again) && again.contents["items"]?.array?.count == 1 && theirs[id]?.unsaid == nil)
@@ -841,7 +841,7 @@ struct CloudTests {
     let root = URL.temporaryDirectory.appending(path: "Apps \(UUID().uuidString)"), mine = Library(root: root, cloud: Sky())
     let code = #"app({ name: "A", icon: { symbol: "plus" }, state: { n: 1 }, glance: (s) => "So far " + s.n, view: (s) => Screen("A", Text(s.n)) })"#
     try mine.add(.init(code: code, note: "", checked: await Checker.check(code: code, state: nil)), to: "a", request: "a")
-    mine.open("a", unseen: true)?.tell("Hello", "")
+    mine.open("a")?.pass("Hello", "")
     mine.close("a")
     try Data(#"{"n":2}"#.utf8).write(to: root.appending(path: "a/state.json"))
     let app = try #require(mine.open("a"))

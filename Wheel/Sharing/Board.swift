@@ -213,7 +213,7 @@ import UIKit
       // It took too long. That can be the phone, so it gets a second try. The app needs a moment before that.
       if app.falls != falls, slow?.tag != found.tag { slow = (found.tag, .now); throw CloudTrouble.wait(Self.words, 25) }
       guard place.isHost else { unfit = found.tag; throw Self.hidden }
-      if !hasTold { app.tell("Someone's change didn't fit", "This app couldn't show it. Everyone is back to how it is on this phone.") }
+      if !hasTold { app.pass("Someone's change didn't fit", "This app couldn't show it. Everyone is back to how it is on this phone.") }
       hasTold = true
     }
     memory.isOff = state == nil || parcel == nil && contents?.code != code ? true : nil

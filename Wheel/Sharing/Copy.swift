@@ -40,7 +40,7 @@ final class Copy {
     if isLost {
       tried = app.code
       app.start(on: state)
-      if !app.isLost, !isIdle { app.tell("This app was changed while you were away", "What you did in it since then didn't fit the new version.") }
+      if !app.isLost, !isIdle { app.pass("This app was changed while you were away", "What you did in it since then didn't fit the new version.") }
     }
     // Someone who has done nothing here takes the others' data as it is.
     let since = isLost || (isIdle && state != known) ? app.state : start == known ? nil : start.flatMap(app.data)
@@ -51,7 +51,7 @@ final class Copy {
       // everyone. Not if it took too long, because then it would again.
       guard app.problem == nil else { return .later }
       guard app.falls == falls, let mine = app.state, mine != since, take(state, heard: heard, since: mine, in: app) else { return .hidden }
-      app.tell("What you did didn't fit", "Someone else changed something in the meantime, and the two don't go together. You see it as they have it now.")
+      app.pass("What you did didn't fit", "Someone else changed something in the meantime, and the two don't go together. You see it as they have it now.")
     }
     isFirst = false
     return .done

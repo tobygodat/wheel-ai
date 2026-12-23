@@ -523,7 +523,7 @@ import SwiftUI
     if !leaving.isEmpty { Task { try? await Task.sleep(for: .seconds(2)); await settle() } }
     // What was done in one of these without a connection. Opening it out of sight for a moment sends that.
     for app in apps where app.place != nil && running[app.id] == nil && closing[app.id] == nil && isBehind(app) {
-      _ = open(app.id, unseen: true)
+      _ = open(app.id)
       close(app.id)
     }
   }
@@ -599,7 +599,7 @@ import SwiftUI
     }, update: { [weak self, weak app] in self?.follow($0, for: id, app) }, over: { [weak self, weak app] in
       let open = app
       if record.place == nil { self?.unshare(id) } else { self?.separate(id) }
-      open?.tell("This isn't shared any more", "You keep the app, with what's in it now.")
+      open?.pass("This isn't shared any more", "You keep the app, with what's in it now.")
     }, isPrivate: { [weak self] in self?.isPrivate(id) == true }, makePrivate: { [weak self] in self?.makePrivate(id) })
     if let place = record.place { boards[id] = Board(place, app: app, desk: desk, cloud: cloud) }
     else if let seat = record.seat { rooms[id] = Room(seat, app: app, desk: desk) }
@@ -713,8 +713,7 @@ import SwiftUI
 
   // MARK: Running
 
-  /// `unseen` is for when it isn't the person who opens it.
-  func open(_ id: String, unseen: Bool = false) -> MiniApp? {
+  func open(_ id: String) -> MiniApp? {
     if let app = running[id] { return app }
     guard var record = self[id], let code = code(id, record.current) else { return nil }
     if record.pot != nil, record.fired != record.color { fire(&record); save(record) }
@@ -740,9 +739,9 @@ import SwiftUI
       return self?.agent()
     })
     running[id] = app
-    if unseen { app.later = { [weak self] in self?.leaveWord($0, $1, for: id) } }
-    // It has drawn by now, so there can be more in the library's own record than there was.
-    else if var now = self[id], let words = now.unsaid { now.unsaid = nil; save(now); words.forEach { app.tell($0.title, $0.message) } }
+    // It has drawn by now, so there can be more in the library's own record than there was. What they don't get to read
+    // before it closes comes back.
+    if var now = self[id], let words = now.unsaid { now.unsaid = nil; save(now); words.forEach { app.pass($0.title, $0.message) } }
     gather(id)
     return app
   }

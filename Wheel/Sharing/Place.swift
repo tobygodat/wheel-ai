@@ -39,8 +39,9 @@ nonisolated struct Place: Codable, Hashable, Sendable {
   static let newer = Problem(message: "This app comes from a newer wheel.ai. Update yours to go on together.")
 
   /// The app as it's kept there. `edition` goes up with each one, so an old one can't be put back. What's signed starts with
-  /// the format that's in it, which isn't always the latest one. A later format can add to this, but these four and what's
-  /// signed have to stay as they are: that's how an older wheel.ai knows that something newer really is the app.
+  /// the format that's in it, which isn't always the latest one. A later format can add to this, but these four, what's
+  /// signed and how big it can be have to stay as they are: that's how an older wheel.ai knows that something newer really
+  /// is the app.
   private struct Sealed: Codable { var format = Place.format, edition: Int, parcel: Data, signature: Data }
   private static func words(_ format: Double, _ edition: Int, _ parcel: Data) -> Data { Data("wheel.ai app \(format) \(edition)\n".utf8) + parcel }
 
