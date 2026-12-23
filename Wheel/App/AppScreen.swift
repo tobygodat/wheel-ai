@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One mini app filling the screen, with the host kept to a single button.
+/// One mini app filling the screen. What wheel.ai adds waits behind a handle at the edge.
 struct AppScreen: View {
   let id: String
   @Environment(Library.self) private var library
@@ -28,7 +28,8 @@ struct AppScreen: View {
         Making(job: making, ready: record != nil, open: { withAnimation(.smooth) { watched = nil; app = library.open(id) } }, retry: retry, connect: connect,
                ask: { ask($0) }, leave: { router.showLibrary() })
       } else if let app, let record {
-        if let problem = app.problem { broken(app, problem, job) } else if let tree = app.tree { running(app, tree, record) }
+        Group { if let problem = app.problem { broken(app, problem, job) } else if let tree = app.tree { running(app, tree, record) } }
+          .modifier(EdgeMenu(items: menu(record, job), busy: job.map(\.words), hidden: app.arranging))
       } else if record != nil || job != nil { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
       else { ContentUnavailableView("This app was deleted", systemImage: "trash", description: Text("Its Home Screen icon can go too.")).toolbarLibrary(router) }
     }
@@ -78,7 +79,6 @@ struct AppScreen: View {
     VStack(spacing: 0) {
       Group { if tree.kind == "Tabs" { TabsView(node: tree) } else { StackView(root: tree, stack: "root") } }
         .environment(app).tint(app.tint).preferredColorScheme(app.theme.scheme)
-        .environment(\.hostButton, app.arranging ? nil : AnyView(hostButton(record, library.jobs[id])))
         .environment(\.hostAction, AnyView(Button("Done") { withAnimation(.smooth) { app.arranging = false } }.fontWeight(.semibold)))
       if app.arranging {
         ArrangePanel(app: app, name: record.name, symbol: record.symbol, color: record.color, original: Arrangement.moved(record.color, from: record.arrangement?.color, to: nil),
@@ -104,27 +104,17 @@ struct AppScreen: View {
           Button("Start Again") { app.restart() }
         } else { ProgressView() }
       }
-      .toolbar { if let record = library[id] { ToolbarItem(placement: .topBarLeading) { hostButton(record, job) } } }
     }
   }
 
-  private func hostButton(_ record: AppRecord, _ job: Library.Job?) -> some View {
-    Menu {
-      if let job {
-        Section("Changing: \(job.words)") { Button("Stop", systemImage: "stop") { library.cancel(id) } }
-      } else {
-        Button("Change This App", systemImage: "square.and.pencil") { sheet = connection.agent == nil ? .connect : .change }
-      }
-      Button("Arrange", systemImage: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }.disabled(app?.tree == nil || app?.problem != nil)
-      Button("App Icon", systemImage: "app.badge.checkmark") { sheet = .icon }
-      Button("Versions", systemImage: "clock.arrow.circlepath") { sheet = .versions }
-      if !record.allowed.isEmpty { Button("Permissions", systemImage: "hand.raised") { sheet = .permissions } }
-      Button("Add to Home Screen", systemImage: "plus.app") { sheet = .place }
-      Divider()
-      Button("All Apps", systemImage: "square.grid.2x2") { router.showLibrary() }
-    } label: {
-      if job == nil { WheelMark() } else { ProgressView().controlSize(.small) }
-    }.tint(.primary)
+  private func menu(_ record: AppRecord, _ job: Library.Job?) -> [EdgeMenu.Item] {
+    var items = [job == nil ? EdgeMenu.Item(title: "Change this app", symbol: "square.and.pencil") { sheet = connection.agent == nil ? .connect : .change }
+                 : .init(title: "Stop changing it", symbol: "stop") { library.cancel(id) }]
+    if app?.problem == nil { items.append(.init(title: "Arrange", symbol: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }) }
+    items += [.init(title: "App icon", symbol: "app.badge.checkmark") { sheet = .icon }, .init(title: "Versions", symbol: "clock.arrow.circlepath") { sheet = .versions }]
+    if !record.allowed.isEmpty { items.append(.init(title: "Permissions", symbol: "hand.raised") { sheet = .permissions }) }
+    items += [.init(title: "Add to Home Screen", symbol: "plus.app") { sheet = .place }, .init(title: "All apps", symbol: "square.grid.2x2", away: true) { router.showLibrary() }]
+    return items
   }
 
   private func change(_ request: String, problem: Problem? = nil) {

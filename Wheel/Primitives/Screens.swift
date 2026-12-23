@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension EnvironmentValues {
-  /// What sits at the top left of a stack's first screen: the host's button, or a sheet's close button.
+  /// What sits at the top left of a stack's first screen, such as a sheet's close button. An app's own screens have nothing there.
   @Entry var hostButton: AnyView?
   /// What takes the place of the app's own toolbar while it's being arranged.
   @Entry var hostTitle: AnyView?
@@ -56,7 +56,9 @@ struct ScreenView: View {
     Group { if app.arranging { ArrangedScreen(node: node) } else { layout(content) } }
       .fontDesign(app.theme.design).modifier(Inked(color: app.theme.color("text")))
       .navigationTitle(node.string("text") ?? "")
-      .navigationBarTitleDisplayMode(large ? .large : .inline)
+      // With nothing at the top left, the title can share a line with the app's own buttons.
+      .toolbarTitleDisplayMode(!large ? .inline : hostButton == nil ? .inlineLarge : .large)
+      .toolbarVisibility(bare ? .hidden : .automatic, for: .navigationBar)
       .background { if app.theme.titled || app.theme.background != nil { BarStyle(theme: app.theme) } }
       .toolbar(removing: full ? .title : nil)
       .toolbar {
@@ -94,6 +96,10 @@ struct ScreenView: View {
 
   /// One page, edge to edge, in place of a title and a column of parts.
   private var full: Bool { node.flag("full") && !app.arranging }
+  /// Nothing to put in a bar, so the app gets its space.
+  private var bare: Bool {
+    isRoot && hostButton == nil && !app.arranging && (full || (node.string("text") ?? "").isEmpty) && node.slots["toolbar"] == nil && node.slots["search"] == nil
+  }
   private var large: Bool { isRoot && !isSheet && !node.flag("compact") && !full }
 
   /// Rows and sections make the whole screen a system list. Anything else is a scrolling column.
