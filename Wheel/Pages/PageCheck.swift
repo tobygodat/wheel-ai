@@ -76,6 +76,7 @@ enum PageCheck {
         guard node.handles(message.name) else { note("It sent \"\(message.name)\", but Page(\"\(page.name)\") has no \(message.name) handler."); continue }
         do {
           var commit = try engine.call(node.id + ":" + message.name, message.value)
+          if let slip = commit.problem { throw slip.problem }
           try answer()
           commit = try engine.redraw()
           // The app may have moved on to another screen.

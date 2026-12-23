@@ -68,6 +68,12 @@ Choose **Change this app** from the menu. The screen you were on shrinks into a 
 
 The agent sends only the lines that change, so you don't wait for the whole app to be written again. The change goes in as soon as it works, on the screen you're on, and your data stays. Then the agent looks at how it came out, the same way as for a new app.
 
+## When something breaks
+
+wheel.ai tries every button before you see an app, but some things only go wrong later. If a tap fails, the app goes back to how it was before the tap and stays open. You can have your agent fix it from there, or carry on. If a tap sets off something that never ends, the app starts over with what you had saved, and stops if it happens again straight away.
+
+<img src="assets/undone.png" width="30%" alt="A round of trivia scores with an alert over it: That didn't work. Everything is the way it was before. Ask Agent to Fix It, or Not Now.">
+
 ## Reminders
 
 Ask for one ("remind me the morning before each bill") and the app lists what it wants sent, worked out from its data. The phone sends them itself, so there is no server, and they arrive with wheel.ai closed. Tapping one opens the app it came from. Mark a bill as paid and its reminder is cancelled. An app asks once before its first one, and you can turn them off under Permissions. iOS keeps 64 waiting for all your apps together, so the soonest go first.

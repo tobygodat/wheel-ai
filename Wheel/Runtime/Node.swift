@@ -98,6 +98,15 @@ nonisolated struct Commit: Decodable, Sendable {
   var glance: String?
   /// Every notification it wants sent, only when the list changed.
   var reminders: [Reminder]?
+  /// What went wrong, if this is the app as it was before that.
+  var problem: Slip?
+
+  struct Slip: Decodable, Sendable {
+    var message: String, line: Int
+    /// True if everything is as it was. False if it broke after a wait, or on its own, and some of it may have gone through.
+    var undone: Bool
+    var problem: Problem { Problem(message: message, line: line) }
+  }
 }
 
 /// What an app says without being opened.

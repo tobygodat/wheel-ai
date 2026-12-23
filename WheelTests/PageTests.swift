@@ -74,6 +74,20 @@ private func page(_ html: String, full: Bool = false, data: JSON = .null) -> Str
     #expect(app.problem?.message.contains("In the page \"P\"") == true)
   }
 
+  @Test func aPageThatBreaksLaterStays() async throws {
+    let app = MiniApp(code: page("<button onclick=\"missing.thing()\">Go</button>"), state: nil, tint: .blue)
+    let node = try #require(app.tree?.first { $0.kind == "Page" }), host = try #require(app.page(node))
+    try await onScreen(host) {
+      try await until { host.ready }
+      for expected in [true, false] {
+        _ = try await host.view.evaluateJavaScript("setTimeout(() => document.querySelector('button').click()); 1")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(app.problem == nil && (app.question != nil) == expected)
+        if let question = app.question { app.answer(question, yes: false) }
+      }
+    }
+  }
+
   // MARK: The check
 
   @Test func theCheckPassesAWorkingPage() async {

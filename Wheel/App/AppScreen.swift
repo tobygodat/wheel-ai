@@ -108,6 +108,13 @@ struct AppScreen: View {
       .interactiveDismissDisabled(app.arranging || tree.contains { ["Canvas", "Page"].contains($0.kind) || $0.handles("refresh") })
       // `initial`, because an app can ask something the moment it opens.
       .onChange(of: app.question?.id, initial: true) { if let question = app.question { Task { await Overlay.ask(question, in: app) } } }
+      .onChange(of: app.fixing) {
+        guard let problem = app.fixing else { return }
+        app.fixing = nil
+        // Asking for this now would throw away the change they're waiting for.
+        if let job = library.jobs[id], !job.isExtra { app.tell("It's already being changed", "If this still happens afterwards, ask for it to be fixed.") }
+        else { change("Fix that error.", problem: problem) }
+      }
       .onChange(of: app.sharing, initial: true) { if let text = app.sharing { app.sharing = nil; Task { await Overlay.share(text) } } }
   }
 

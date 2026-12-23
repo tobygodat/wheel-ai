@@ -54,6 +54,9 @@ nonisolated final class Engine: @unchecked Sendable {
     }
   }
 
+  /// True once a script has run too long. This engine won't answer again.
+  var isStuck: Bool { stuck.withLock { $0 } }
+
   func start(state: String?) throws -> Commit { try commit("start", [state ?? NSNull()], within: 3) }
   func redraw() throws -> Commit { try commit("render", []) }
   /// The library's line and the reminders for this data, without opening the app.
