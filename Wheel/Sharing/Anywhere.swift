@@ -125,7 +125,7 @@ struct WelcomeSheet: View {
       .padding(.horizontal, 28).padding(.vertical, 16)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
     }
-    .tint(.primary).presentationDetents([.height(460)]).presentationBackground(Color(uiColor: .systemBackground)).onDisappear { joining?.cancel() }
+    .tint(.primary).presentationDetents([.height(460)]).presentationBackground(Color(uiColor: .systemBackground)).onDisappear { joining?.cancel(); library.dismiss(welcome) }
   }
 
   /// It's as big as whoever shares it made it, so it's never opened in full.

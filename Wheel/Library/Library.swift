@@ -511,6 +511,7 @@ import SwiftUI
 
   /// Lets go of a place as soon as iCloud can be reached. Nobody waits for it.
   private func leave(_ place: Place) {
+    expected.remove(place.zone)
     leaving.append(place)
     Task { await settle() }
   }
@@ -535,11 +536,15 @@ import SwiftUI
   private func memory(_ id: String) -> Room.Memory? { try? JSONDecoder().decode(Room.Memory.self, from: Data(contentsOf: folder(id).appending(path: "shared.json"))) }
 
   func settle() async {
-    for place in leaving where leaving.contains(place) { if (try? await cloud.leave(place)) != nil { leaving.removeAll { $0 == place } } }
+    // One they shared themselves is over for everyone, whoever is invited to it.
+    for place in leaving where leaving.contains(place) && (place.isHost || !expected.contains(place.zone)) { if (try? await cloud.leave(place)) != nil { leaving.removeAll { $0 == place } } }
   }
 
-  /// They're invited again to one they left, before that has gone through.
-  func expect(_ welcome: Welcome) { leaving.removeAll { $0.zone == welcome.place.zone } }
+  /// They're looking at an invitation. It can be to one they left before, and if that hasn't gone through yet, it waits.
+  func expect(_ welcome: Welcome) { expected.insert(welcome.place.zone) }
+  /// They've closed it. If they didn't join, what was waiting goes through now.
+  func dismiss(_ welcome: Welcome) { if expected.remove(welcome.place.zone) != nil, !leaving.isEmpty { Task { await settle() } } }
+  @ObservationIgnored private var expected: Set<String> = []
 
   /// Gets an app that someone shares through iCloud, with what's in it.
   func join(_ welcome: Welcome) async throws -> String {
@@ -550,8 +555,9 @@ import SwiftUI
       if mine.isGuest { try await cloud.accept(welcome); boards[mine.id]?.wake() }
       return mine.id
     }
-    place.account = try await cloud.account()
+    guard !leaving.contains(where: { $0.zone == place.zone && $0.isHost }) else { throw Problem(message: "You deleted this app, so it isn't shared any more.") }
     expect(welcome)
+    place.account = try await cloud.account()
     try await cloud.accept(welcome)
     let news = try await cloud.news(in: place, since: nil)
     guard let app = news.found[.app], let data = news.found[.data] else { throw Problem(message: "It isn't there yet. Whoever shares it has to open it once. Then try again.") }
@@ -559,7 +565,10 @@ import SwiftUI
     guard !Source(parcel.code).isWeb else { throw Problem(message: "That app can't be used together.") }
     guard contents.code == code else { throw Problem(message: "It's being changed right now. Try again in a moment.") }
     let memory = Room.Memory(shared: contents.state, code: code, heard: contents.heard, tags: news.found.mapValues(\.tag), token: news.token, edition: edition, isPrivate: contents.isPrivate)
-    return try await install(parcel, state: contents.state, place: place, memory: memory, isPrivate: contents.isPrivate)
+    let id = try await install(parcel, state: contents.state, place: place, memory: memory, isPrivate: contents.isPrivate)
+    leaving.removeAll { $0.zone == place.zone }
+    expected.remove(place.zone)
+    return id
   }
 
   /// Finds the phone that shares an app, and gets the app and its data from it. `arrived` is called once it has those.
@@ -732,7 +741,8 @@ import SwiftUI
     })
     running[id] = app
     if unseen { app.later = { [weak self] in self?.leaveWord($0, $1, for: id) } }
-    else if let words = record.unsaid { record.unsaid = nil; save(record); words.forEach { app.tell($0.title, $0.message) } }
+    // It has drawn by now, so there can be more in the library's own record than there was.
+    else if var now = self[id], let words = now.unsaid { now.unsaid = nil; save(now); words.forEach { app.tell($0.title, $0.message) } }
     gather(id)
     return app
   }

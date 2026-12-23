@@ -38,6 +38,8 @@ import SwiftUI
     /// Set when wheel.ai is the one asking.
     var decide: ((Bool) -> Void)?
     var isTrouble = false
+    /// Something wheel.ai has to say. That has to reach them, whatever happens to the app in the meantime.
+    var isWord = false
   }
 
   struct Wish {
@@ -216,7 +218,15 @@ import SwiftUI
   /// Draws again after time away. It may be tomorrow by now.
   func wake() { perform(animated: false) { try $0.redraw() } }
 
-  func close() { isClosed = true; stopAll() }
+  func close() {
+    isClosed = true
+    stopAll()
+    // They left before they could read these.
+    if let later { words.forEach { later($0.title, $0.message) } }
+    waiting.removeAll(where: \.isWord)
+    if question?.isWord == true { question = nil }
+  }
+  private var words: [Question] { ([question] + waiting).compactMap { $0 }.filter(\.isWord) }
   /// It can still get new data and new code after that, while the last of it goes out. It just doesn't do anything by itself.
   @ObservationIgnored private var isClosed = false
 
@@ -237,8 +247,7 @@ import SwiftUI
   private func load() {
     stopAll()
     let unanswered = ([question] + waiting).compactMap { $0?.wish }
-    waiting = []
-    question = nil
+    (question, waiting) = (words.first, Array(words.dropFirst()))
     faults = []
     problem = nil
     told = []
@@ -444,7 +453,7 @@ import SwiftUI
   }
 
   /// Something wheel.ai has to say about this app.
-  func tell(_ title: String, _ message: String) { if let later { later(title, message) } else { ask(Question(title: title, message: message, action: "")) } }
+  func tell(_ title: String, _ message: String) { if let later { later(title, message) } else { ask(Question(title: title, message: message, action: "", isWord: true)) } }
   /// Takes what there is to say once nobody is looking at the app any more.
   @ObservationIgnored var later: ((_ title: String, _ message: String) -> Void)?
 

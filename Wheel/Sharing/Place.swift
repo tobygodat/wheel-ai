@@ -39,7 +39,8 @@ nonisolated struct Place: Codable, Hashable, Sendable {
   static let newer = Problem(message: "This app comes from a newer wheel.ai. Update yours to go on together.")
 
   /// The app as it's kept there. `edition` goes up with each one, so an old one can't be put back. What's signed starts with
-  /// the format that's in it, which isn't always the latest one.
+  /// the format that's in it, which isn't always the latest one. A later format can add to this, but these four and what's
+  /// signed have to stay as they are: that's how an older wheel.ai knows that something newer really is the app.
   private struct Sealed: Codable { var format = Place.format, edition: Int, parcel: Data, signature: Data }
   private static func words(_ format: Double, _ edition: Int, _ parcel: Data) -> Data { Data("wheel.ai app \(format) \(edition)\n".utf8) + parcel }
 
@@ -50,13 +51,13 @@ nonisolated struct Place: Codable, Hashable, Sendable {
     return try JSONEncoder().encode(Sealed(edition: edition, parcel: parcel, signature: Curve25519.Signing.PrivateKey(rawRepresentation: key).signature(for: Self.words(Self.format, edition, parcel))))
   }
 
-  /// Reads an app that was kept there. Throws unless it comes from the phone that shares it.
+  /// Reads an app that was kept there. Throws unless it comes from the phone that shares it, and only says it's newer if it does.
   func open(_ data: Data) throws -> (parcel: Parcel, edition: Int) {
-    if data.count <= Piece.app.limit, let format = Format(data), format.format > Self.format { throw Self.newer }
     guard data.count <= Piece.app.limit, let sealed = try? JSONDecoder().decode(Sealed.self, from: data), let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes),
           key.isValidSignature(sealed.signature, for: Self.words(sealed.format, sealed.edition, sealed.parcel)) else {
       throw Problem(message: "This app was changed by someone who doesn't share it. Ask whoever does to open it, and try again.")
     }
+    if sealed.format > Self.format { throw Self.newer }
     if let format = Format(sealed.parcel), format.format > Double(Parcel.latest) { throw Self.newer }
     return (try Parcel(sealed.parcel), sealed.edition)
   }

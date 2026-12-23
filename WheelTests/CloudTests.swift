@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -383,15 +384,34 @@ struct CloudTests {
     a.close(); host.close()
   }
 
+  /// What a later wheel.ai would write, put together by hand. The phones that are out by then go by this, so it can't change.
   @Test func somethingNewerSaysSo() async throws {
     let (sky, host, guests) = try await gathering(["a"]), a = guests[0]
-    try await until { a.board.isCurrent }
-    host.close()
-    sky.force(.app, Data(#"{"format":2,"edition":9,"parcel":"","signature":"","more":[]}"#.utf8), in: host.place)
-    try await until { a.board.trouble == Place.newer.message }
-    #expect(a.app.code == list)
+    try await until { a.board.isCurrent && host.board.isCurrent }
+    let parcel = Data(#"{"format":9,"more":[]}"#.utf8), key = try Curve25519.Signing.PrivateKey(rawRepresentation: #require(host.place.key))
+    let newer = { (key: Curve25519.Signing.PrivateKey) in
+      try JSONSerialization.data(withJSONObject: ["format": 2, "edition": 9, "parcel": parcel.base64EncodedString(), "signature": key.signature(for: Data("wheel.ai app 2.0 9\n".utf8) + parcel).base64EncodedString(), "more": [Int]()])
+    }
+    // Anyone who's invited can say that something is newer. Without the signature it's junk like any other.
+    sky.force(.app, try newer(.init()), in: host.place)
+    try await until { sky.parcel(host.place)?.code == list && a.board.isCurrent && host.board.isCurrent }
 
-    a.close()
+    // The phone that shares it can be the old one: it has the same key as the new one, after a backup was put on both.
+    let app = try newer(key), data = Data(#"{"format":2,"state":"{\"new\":1}","code":"x","heard":{},"isPrivate":false}"#.utf8)
+    let isThere = { sky.world.withLock { $0.zones[host.place.zone]?.pieces[.app]?.data == app && $0.zones[host.place.zone]?.pieces[.data]?.data == data } }
+    sky.force(.app, app, in: host.place)
+    sky.force(.data, data, in: host.place)
+    try await until { a.board.trouble == Place.newer.message && host.board.trouble == Place.newer.message }
+    [a, host].forEach { $0.app.press("Count") }
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(isThere())
+    host.close()
+    try await until { host.isClosed }
+    host.open()
+    try await until { host.board.trouble == Place.newer.message }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(isThere() && a.app.code == list && host.app.code == list && host.app.contents["count"]?.number == 1)
+    a.close(); host.close()
   }
 
   /// Here only the app is newer, and not how it's kept.
@@ -796,9 +816,68 @@ struct CloudTests {
     // Opening it without the person doesn't count as having said so.
     _ = theirs.open(id, unseen: true)
     theirs.close(id)
-    let again = try #require(theirs.open(id))
-    #expect(again.question?.title == "What you did didn't fit" && again.contents["items"]?.array?.count == 1 && theirs[id]?.unsaid == nil)
+    let again = try #require(theirs.open(id)), isAsked = { (app: MiniApp) in app.question?.title == "What you did didn't fit" }
+    #expect(isAsked(again) && again.contents["items"]?.array?.count == 1 && theirs[id]?.unsaid == nil)
+    // New code can come in that very moment, or they can be gone again before they've read it.
+    again.replace(code: bill + "\n// new", now: true)
+    #expect(isAsked(again))
     theirs.close(id)
+    #expect(theirs[id]?.unsaid?.count == 1)
+    let last = try #require(theirs.open(id))
+    #expect(isAsked(last))
+    last.answer(try #require(last.question), yes: true)
+    try await until { theirs.boards[id]?.isCurrent == true }
+
+    // The same if it turns out while the app is on its way out.
+    sky.force(.data, try Contents(state: #"{"people":["Ann","Ben"],"items":[{"id":"y","what":"tea","who":"Ben"}]}"#, code: Room.mark(bill)).packed(), in: place)
+    last.press("Drop Ben")
+    theirs.close(id)
+    #expect(theirs[id]?.unsaid == nil)
+    try await until { theirs[id]?.unsaid?.count == 1 }
+  }
+
+  /// The library's own record of an app can change while the app starts.
+  @Test func whatIsSaidLaterChangesNothingElse() async throws {
+    let root = URL.temporaryDirectory.appending(path: "Apps \(UUID().uuidString)"), mine = Library(root: root, cloud: Sky())
+    let code = #"app({ name: "A", icon: { symbol: "plus" }, state: { n: 1 }, glance: (s) => "So far " + s.n, view: (s) => Screen("A", Text(s.n)) })"#
+    try mine.add(.init(code: code, note: "", checked: await Checker.check(code: code, state: nil)), to: "a", request: "a")
+    mine.open("a", unseen: true)?.tell("Hello", "")
+    mine.close("a")
+    try Data(#"{"n":2}"#.utf8).write(to: root.appending(path: "a/state.json"))
+    let app = try #require(mine.open("a"))
+    #expect(app.question?.title == "Hello" && mine["a"]?.glance == "So far 2" && mine["a"]?.unsaid == nil)
+    mine.close("a")
+  }
+
+  /// A goodbye waits while they look at an invitation to the same app. Only joining calls it off.
+  @Test func lookingAtAnInvitationIsNotJoining() async throws {
+    let sky = Sky(), mine = library(sky), theirs = library(sky)
+    try mine.add(.init(code: list, note: "", checked: await Checker.check(code: list, state: nil)), to: "a", request: "a list")
+    _ = mine.open("a")
+    try await mine.publish("a")
+    let place = try #require(mine["a"]?.place), left = { sky.world.withLock { $0.left.count } }
+    try await until { mine.boards["a"]?.isCurrent == true }
+    let id = try await theirs.join(welcome(place))
+    sky.weather.isOff = true
+    theirs.delete(id)
+    try await Task.sleep(for: .milliseconds(50))
+    sky.weather.isOff = false
+    theirs.expect(welcome(place))
+    await theirs.settle()
+    #expect(left() == 0)
+    theirs.dismiss(welcome(place))
+    try await until { left() == 1 }
+
+    // Whoever shares it can open their own invitation. Once they've deleted the app, that doesn't keep it.
+    sky.weather.isOff = true
+    mine.delete("a")
+    try await Task.sleep(for: .milliseconds(50))
+    sky.weather.isOff = false
+    mine.expect(welcome(place))
+    await #expect(throws: Problem.self) { try await mine.join(welcome(place)) }
+    #expect(mine.apps.isEmpty && sky.world.withLock { $0.zones.count } == 1)
+    await mine.settle()
+    #expect(sky.world.withLock { $0.zones.isEmpty })
   }
 
   /// Nobody is looking while a closed app sends what's left. That it's over is said when it's next opened.

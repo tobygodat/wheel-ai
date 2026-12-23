@@ -154,7 +154,8 @@ import UIKit
     if news.gone.contains(.app) { tags[.app] = nil; told = nil }
     if let found = news.found[.app], found.tag != tags[.app] {
       var read: (parcel: Parcel, edition: Int)?
-      do { read = try place.open(found.content) } catch { if !place.isHost, error as? Problem == Place.newer { throw error } }
+      // If it's newer, the phone that shares it is an old one too, and mustn't put its own over that.
+      do { read = try place.open(found.content) } catch { if error as? Problem == Place.newer { throw error } }
       if place.isHost { told = read.map { Room.mark($0.parcel.code) } }
       if let read, read.edition > edition, !Source(read.parcel.code).isWeb { (parcel, edition) = read }
       // The phone that shares it goes by its own code. If anything else is there, it puts that right. Only not if it's newer
