@@ -160,6 +160,8 @@ nonisolated struct Arrangement: Codable, Hashable, Sendable {
     var known = self
     known.order.removeAll { !code.contains($0) }
     known.parts = parts.filter { code.contains($0.key) }
+    // A new title is kept with the one it stands in for, which can come from the data too.
+    for (name, part) in known.parts { if let was = part.title?.was, !code.contains(was) { known.parts[name]?.title = nil } }
     return known
   }
 

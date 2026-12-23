@@ -151,7 +151,7 @@ struct PermissionsView: View {
       }
       .navigationTitle("Permissions").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-    }.tint(.primary).presentationDetents([.medium, .large])
+    }.tint(.primary).presentationDetents([.medium, .large]).presentationBackground(Color(uiColor: .systemGroupedBackground))
   }
 
   /// The next one, so turning them off is a choice about something.

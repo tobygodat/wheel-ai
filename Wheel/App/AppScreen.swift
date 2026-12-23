@@ -22,7 +22,7 @@ struct AppScreen: View {
   @State private var front = Opening.Front()
   @State private var opening: Opening.Still?
 
-  enum Sheet: Identifiable { case change, versions, permissions, place, connect, icon; var id: Self { self } }
+  enum Sheet: Identifiable { case change, versions, permissions, place, connect, icon, share; var id: Self { self } }
 
   var body: some View {
     let job = library.jobs[id], record = library[id]
@@ -66,6 +66,7 @@ struct AppScreen: View {
       case .place: if let record { HomeScreenSheet(app: record) }
       case .connect: ConnectView()
       case .icon: IconSheet(id: id)
+      case .share: if let record { ShareSheet(app: record) }
       }
     }
     .alert(job?.needs.flatMap(connectors.name).map { "This needs \($0)" } ?? "That change didn't work", isPresented: $failed) {
@@ -139,7 +140,7 @@ struct AppScreen: View {
     if app?.problem == nil { items.append(.init(title: "Arrange", symbol: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }) }
     items += [.init(title: "App icon", symbol: "app.badge.checkmark") { sheet = .icon }, .init(title: "Versions", symbol: "clock.arrow.circlepath") { sheet = .versions }]
     if !record.allowed.isEmpty || record.reminding != nil { items.append(.init(title: "Permissions", symbol: "hand.raised") { sheet = .permissions }) }
-    items += [.init(title: "Add to Home Screen", symbol: "plus.app") { sheet = .place }, .init(title: "All apps", symbol: "square.grid.2x2", away: true) { router.showLibrary() }]
+    items += [.init(title: "Share", symbol: "square.and.arrow.up") { sheet = .share }, .init(title: "Add to Home Screen", symbol: "plus.app") { sheet = .place }, .init(title: "All apps", symbol: "square.grid.2x2", away: true) { router.showLibrary() }]
     return items
   }
 
