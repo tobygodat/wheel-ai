@@ -69,7 +69,7 @@ app({
 # Elements
 
 Structure
-- `Screen(title, { toolbar: [Button], search: TextField, refresh: fn, bottom: element, compact, fixed, full })`. If any direct child is a Section, Row or Link, the screen becomes a system list. Otherwise it is a scrolling column. `fixed: true` fills the screen without scrolling, for games and timers. `full: true` gives one Page the whole screen, edge to edge, with no title. `bottom` pins something above the home indicator. `refresh` adds pull to refresh, and the spinner stays until what it asked for arrives. The top left corner is taken.
+- `Screen(title, { toolbar: [Button], search: TextField, refresh: fn, bottom: element, compact, fixed, full })`. If any direct child is a Section, Row or Link, the screen becomes a system list. Otherwise it is a scrolling column. `fixed: true` fills the screen without scrolling, for games and timers. `full: true` gives one Page the whole screen, edge to edge, with no title. `bottom` pins something above the home indicator. `refresh` adds pull to refresh, and the spinner stays until what it asked for arrives. A small handle for wheel.ai's own menu sits halfway down the right edge, so nothing should be dragged from there.
 - `Tabs([Tab("Today", { symbol }, Screen(...)), ...])` in place of the outer Screen, for apps with 2 to 4 real areas.
 - `Link(text, { detail, value, symbol, id, remove, menu }, () => Screen(...))` is a list row that opens a screen.
 - `Sheet({ open, close, height: "medium" }, () => Screen(...))` goes among a Screen's children. It has a close button at its top left that calls `close`, so don't add Cancel.

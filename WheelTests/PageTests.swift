@@ -100,6 +100,13 @@ private func page(_ html: String, full: Bool = false, data: JSON = .null) -> Str
     #expect(checked.problems.contains { $0.contains(clue) }, "\(checked.problems)")
   }
 
+  /// With no buttons of its own at the top, an app has everything below the clock.
+  @Test(arguments: [("", true), ("toolbar: [Button(\"Add\", () => {})]", false)]) func aFullPageGetsTheTopOfTheScreen(toolbar: String, fits: Bool) async {
+    let script = "app({ name: \"A\", icon: { symbol: \"plus\" }, view: () => Screen(\"A\", { full: true, \(toolbar) }, Page(\"P\")) })"
+    let checked = await Checker.check(code: Source(script: script, pages: ["P": "<div style='height:70px'></div><h1 style='margin:0'>Title</h1>"]).text, state: nil)
+    #expect(checked.problems.contains { $0.contains("under the clock") } != fits, "\(checked.problems)")
+  }
+
   @Test func theCheckMissesNoPage() async {
     let gone = await Checker.check(code: #"app({ name: "A", icon: { symbol: "plus" }, view: () => Screen("A", Page("Sky")) })"#, state: nil)
     #expect(gone.problems.contains { $0.contains("```html Sky") }, "\(gone.problems)")

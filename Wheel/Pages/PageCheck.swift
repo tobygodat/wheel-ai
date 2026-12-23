@@ -4,8 +4,9 @@ import WebKit
 /// Tries each web page an app shows, out of sight, before anyone sees it: whether it loads, fits the screen, and
 /// still works after every control has been used.
 enum PageCheck {
-  /// An iPhone's screen, and what the clock, wheel.ai's button and the home indicator cover on it.
-  private static let screen = CGSize(width: 393, height: 852), covered = UIEdgeInsets(top: 116, left: 0, bottom: 34, right: 0)
+  private static let screen = CGSize(width: 393, height: 852)
+  /// What the clock and the home indicator cover on it, and any buttons at the top.
+  fileprivate static func covered(bar: Bool) -> UIEdgeInsets { UIEdgeInsets(top: bar ? 116 : 62, left: 0, bottom: 34, right: 0) }
 
   /// `engine` has just been rehearsed and knows its way back to each of these pages.
   static func problems(_ found: [Rehearsal.Page], code: String, engine: Engine, answer: () throws -> Void) async -> [String] {
@@ -21,14 +22,14 @@ enum PageCheck {
       guard let html = source.pages[page.name], ContinuousClock.now < end, UIApplication.shared.applicationState != .background else { continue }
       do {
         guard let screen = try engine.visit(place).holding(page.id) else { continue }
-        let found = try await attempt(page, html, screen.node, full: screen.full, theme, engine, in: window, tried: &tried[page.name, default: []], until: end, answer)
+        let found = try await attempt(page, html, screen.node, covered: screen.covered, theme, engine, in: window, tried: &tried[page.name, default: []], until: end, answer)
         problems += found.map { "In the page \"\(page.name)\": \($0)" }
       } catch { problems.append("Showing the page \"\(page.name)\": \(error.localizedDescription)") }
     }
     return problems
   }
 
-  private static func attempt(_ page: Rehearsal.Page, _ html: String, _ node: Node, full: Bool, _ theme: Theme, _ engine: Engine, in window: UIWindow, tried: inout [String], until limit: ContinuousClock.Instant, _ answer: () throws -> Void) async throws -> [String] {
+  private static func attempt(_ page: Rehearsal.Page, _ html: String, _ node: Node, covered: UIEdgeInsets?, _ theme: Theme, _ engine: Engine, in window: UIWindow, tried: inout [String], until limit: ContinuousClock.Instant, _ answer: () throws -> Void) async throws -> [String] {
     var problems: [String] = [], doing = "", inbox: [(name: String, value: JSON)] = [], node = node
     func note(_ text: String) { let text = doing.isEmpty ? text : "After using \"\(doing)\": \(text)"; if !problems.contains(text) { problems.append(text) } }
     let host = PageHost(name: page.name, html: html, data: node["data"] ?? .null, theme: theme.css(tint: .blue))
@@ -36,10 +37,11 @@ enum PageCheck {
     host.blocked = { note("It tried to load \($0.isEmpty ? "something" : $0). Pages can only load scripts from cdnjs.cloudflare.com. Get data in the app's script and pass it in.") }
     host.send = { name, value, _ in inbox.append((name, value)) }
 
+    let full = covered != nil
     // It only draws in a window, so it goes in this one, behind everything.
     let tall = node.number("height").map { CGFloat($0) }
     host.view.frame = CGRect(origin: .zero, size: full ? screen : CGSize(width: screen.width - 32, height: tall ?? 300))
-    if full { host.view.covered = covered }
+    if let covered { host.view.covered = covered }
     // A picture of it needs something behind the words.
     let ground = UIColor(theme.color("background") ?? Color(uiColor: .systemGroupedBackground))
     host.view.isOpaque = true
@@ -60,7 +62,7 @@ enum PageCheck {
       if first < 4 { return problems + ["It's empty, so there is nothing to see."] }
     }
     try await Task.sleep(for: .milliseconds(200))
-    guard problems.isEmpty, let measured = try await run("return probe.measure(\(full ? covered.top : 0), \(full ? covered.bottom : 0))", host, first: true) as? [String] else { return problems }
+    guard problems.isEmpty, let measured = try await run("return probe.measure(\(covered?.top ?? 0), \(covered?.bottom ?? 0))", host, first: true) as? [String] else { return problems }
     measured.forEach(note)
     if let picture = try? await host.view.takeSnapshot(configuration: nil), picture.isBlank { return problems + ["Nothing shows up on it."] }
 
@@ -105,14 +107,16 @@ enum PageCheck {
 }
 
 private extension Commit {
-  /// An element, and whether it has the whole screen to itself.
-  func holding(_ id: String) -> (node: Node, full: Bool)? {
-    func find(_ node: Node, _ full: Bool) -> (Node, Bool)? {
-      if node.id == id { return (node, full) }
-      for kid in node.kids + node.slots.values.joined() { if let found = find(kid, node.kind == "Screen" && node.flag("full")) { return found } }
+  /// An element, and what covers it if it has the whole screen to itself.
+  func holding(_ id: String) -> (node: Node, covered: UIEdgeInsets?)? {
+    // Screens that were opened have a button to go back or close.
+    func find(_ node: Node, _ covered: UIEdgeInsets?, opened: Bool) -> (Node, UIEdgeInsets?)? {
+      if node.id == id { return (node, covered) }
+      let covers = node.kind == "Screen" && node.flag("full") ? PageCheck.covered(bar: opened || node.slots["toolbar"] != nil) : nil
+      for kid in node.kids + node.slots.values.joined() { if let found = find(kid, covers, opened: opened) { return found } }
       return nil
     }
-    return ([tree] + screens.values).lazy.compactMap { find($0, false) }.first
+    return find(tree, nil, opened: false) ?? screens.values.lazy.compactMap { find($0, nil, opened: true) }.first
   }
 }
 

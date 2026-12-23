@@ -22,7 +22,7 @@
       if (top) {
         const words = all.filter((el) => seen(el) && (el.matches(CONTROLS) && el.tagName !== "CANVAS" || [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim())));
         const high = words.find((el) => { const r = el.getBoundingClientRect(); return r.top + scrollY < top - 2 && r.bottom > 0; });
-        if (high) problems.push(`"${name(high)}" is under the clock and wheel.ai's button. Keep words and controls below env(safe-area-inset-top).`);
+        if (high) problems.push(`"${name(high)}" is under the clock or the screen's buttons. Keep words and controls below env(safe-area-inset-top).`);
         const low = document.documentElement.scrollHeight <= innerHeight + 1 && words.find((el) => el.getBoundingClientRect().bottom > innerHeight - bottom + 2 && !clipped(el));
         if (low) problems.push(`"${name(low)}" is too low to reach. Keep words and controls above env(safe-area-inset-bottom).`);
       }

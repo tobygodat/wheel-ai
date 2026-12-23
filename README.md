@@ -38,7 +38,7 @@ To add a primitive, name it in `prelude.js`, draw it in `NodeView.swift` and des
 
 A new app takes about one to two and a half minutes. The agent sends a rough sketch of the first screen ahead of the code, so there are three things to do meanwhile.
 
-- **Layout.** Move, hide, rename and restyle the sketched parts, or ask for a change to one. It all carries over to the finished app, and later versions keep it. You can do the same to any app from its menu, under Arrange.
+- **Layout.** Move, hide, rename and restyle the sketched parts, or ask for a change to one. It all carries over to the finished app, and later versions keep it. You can do the same to any app from its menu, under Arrange. The menu is behind the small handle on the right edge: pull it in or tap it.
 - **Icons.** Choose from 49 symbols and seven background colors, or tap **Pick for me** for a random symbol. This leaves the app’s colors alone. **Use Original** brings back the symbol from the app’s code.
 - **Pottery.** Start from clay, a bowl, a vase or a bottle. Shape it, choose a glaze and brush on bands or try a pattern. Fire as many pots as you like. Only **Use as Icon** changes the icon and applies the glaze as the app’s color.
 
