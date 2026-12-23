@@ -131,7 +131,7 @@ private struct RingView: View {
   var body: some View {
     let size = node.number("size") ?? 160, line = node.number("line") ?? size * 0.1
     let color = Palette.color(node["color"], tint: app.tint) ?? app.tint
-    let part = min(max((node.number("value") ?? 0) / (node.number("max") ?? 1), 0), 1)
+    let part = min(max((node.number("value") ?? 0) / (node.number("max") ?? 1), 0), 1), scale = node.number(Node.scaleMark) ?? 1
     ZStack {
       Circle().stroke(color.opacity(0.16), lineWidth: line)
       Circle().trim(from: 0, to: part).stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round)).rotationEffect(.degrees(-90))
@@ -139,6 +139,8 @@ private struct RingView: View {
     }
     .padding(line / 2)
     .frame(width: size, height: size)
+    // Resized by hand. What's in the middle was laid out for the ring's own size, so it all scales together.
+    .scaleEffect(scale).frame(width: size * scale, height: size * scale)
     .animation(.smooth, value: part)
     .accessibilityElement(children: .combine)
     .accessibilityValue(Text(part, format: .percent.precision(.fractionLength(0))))
@@ -163,15 +165,21 @@ private struct SectionView: View {
   }
 }
 
-private struct RowView: View {
+struct RowView: View {
   let node: Node
+  /// While arranging, a row is only a picture of itself.
+  var inert = false
   @Environment(MiniApp.self) private var app
 
   var body: some View {
     let menu = node.slots["menu"], swipe = node.slots["swipe"]
-    row
-      .contextMenu(menu.map { items in ContextMenu { Kids(items) } })
-      .swipeActions(edge: .leading) { if let swipe { Kids(swipe) } }
+    if inert {
+      HStack(spacing: 12) { content.frame(maxWidth: .infinity, alignment: .leading); if node.kind == "Link" { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) } }
+    } else {
+      row
+        .contextMenu(menu.map { items in ContextMenu { Kids(items) } })
+        .swipeActions(edge: .leading) { if let swipe { Kids(swipe) } }
+    }
   }
 
   @ViewBuilder private var row: some View {

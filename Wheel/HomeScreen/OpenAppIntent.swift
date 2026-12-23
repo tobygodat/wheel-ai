@@ -18,6 +18,8 @@ struct MiniAppEntity: AppEntity {
   @MainActor init(_ app: AppRecord) { id = app.id; name = app.name; icon = Self.png(app) }
 
   @MainActor static func png(_ app: AppRecord) -> Data? {
+    // Read from disk, because this can run while wheel.ai is in the background, where nothing may be drawn in 3D.
+    if let picture = Shared.library.picture(of: app) { return picture.pngData() }
     let renderer = ImageRenderer(content: IconArt(symbol: app.symbol, tint: app.tint).frame(width: 180, height: 180))
     renderer.scale = 2
     return renderer.uiImage?.pngData()

@@ -10,6 +10,8 @@ nonisolated struct Maker {
     var state: String?
     var problem: Problem?
     var earlier: [String] = []
+    /// What the person set by hand, in words.
+    var arranged: String?
   }
 
   var agent: any Agent
@@ -25,16 +27,23 @@ nonisolated struct Maker {
 
   func make(_ job: Job, progress: @escaping @Sendable (Progress) async -> Void) async throws -> Made {
     var messages = [Message(role: .user, text: Self.opening(job))]
-    var last: Made?, seen: [Checker.Look] = [], attempt = 1, looks = 0
+    var last: Made?, seen: [Checker.Look] = [], attempt = 1, looks = 0, status = Progress()
     let system = Self.prompt + "\n\n" + Connector.brief(connectors)
     while attempt <= attempts {
-      var text = "", raw: JSON?
+      var text = "", raw: JSON?, reader = Reader(), started = ContinuousClock.now
       for try await piece in agent.reply(system: system, messages: messages) {
         try Task.checkCancellation()
         switch piece {
         case .text(let more):
+          if text.isEmpty { started = .now; status.letters = 0; status.began = true; status.looking = false; status.checking = false; status.parts = []; await progress(status) }
           text += more
-          await progress(Progress(lines: text.count(where: \.isNewline), attempt: attempt))
+          if reader.add(more) {
+            let spent = started.duration(to: .now) / .seconds(1)
+            status.letters = text.count
+            if text.count > 800, spent > 2 { status.speed = Double(text.count) / spent }
+            status.lines = reader.lines; status.writing = reader.writing; status.parts = reader.parts; status.sketch = status.sketch ?? reader.sketch
+            await progress(status)
+          }
         case .finished(let record): raw = record
         }
       }
@@ -43,7 +52,8 @@ nonisolated struct Maker {
         if let service = Self.block("connect", in: text) { throw AgentError.needs(service.body.trimmingCharacters(in: .whitespacesAndNewlines), service.note) }
         if looks < 3, let wanted = Self.block("look", in: text) {
           looks += 1
-          await progress(Progress(attempt: attempt, looking: true))
+          status.looking = true
+          await progress(status)
           messages.append(Message(role: .user, text: await results(of: wanted.body, seen: &seen)))
           continue
         }
@@ -54,11 +64,15 @@ nonisolated struct Maker {
         continue
       }
       attempt += 1
+      status.checking = true
+      await progress(status)
       let checked = await Checker.check(code: code, state: job.state, props: .init(connectors: connectors, results: seen))
       // The first reply describes the app. Later ones only describe repairs.
       let made = Made(code: code, note: last?.note ?? note, checked: checked)
       if checked.problems.isEmpty { return made }
       last = made
+      status.checking = false; status.fixing = checked.problems.count
+      await progress(status)
       messages.append(Message(role: .user, text: "I tried the app and hit these problems:\n" + checked.problems.map { "- \($0)" }.joined(separator: "\n") + "\n\nFix the causes and send the complete file again."))
     }
     // Something that draws but has a broken corner is still worth handing over.
@@ -66,7 +80,23 @@ nonisolated struct Maker {
     throw AgentError.server("Your agent couldn't get this one working. Try describing it another way.")
   }
 
-  struct Progress: Sendable, Equatable { var lines = 0; var attempt = 1; var looking = false }
+  struct Progress: Sendable, Equatable {
+    /// False while the agent is still thinking.
+    var began = false
+    /// True once the code has started, after any words and sketch.
+    var writing = false
+    var lines = 0
+    var letters = 0
+    /// Letters a second, once enough of them have come in to tell.
+    var speed: Double?
+    var looking = false
+    var checking = false
+    /// How many problems the last try had.
+    var fixing = 0
+    /// The parts this try has reached, latest last.
+    var parts: [String] = []
+    var sketch: String?
+  }
 
   /// Runs what the agent asked to see and writes it up. The full results are kept for trying the code on.
   private func results(of request: String, seen: inout [Checker.Look]) async -> String {
@@ -101,16 +131,19 @@ nonisolated struct Maker {
     var parts = ["This is the app now:\n\n```js\n\(code)\n```"]
     if let state = job.state { parts.append("The person's saved data\(state.count > 4_000 ? ", cut short" : ""):\n\n```json\n\(state.prefix(4_000))\n```") }
     if !job.earlier.isEmpty { parts.append("What they asked for before, oldest first:\n" + job.earlier.map { "- \($0)" }.joined(separator: "\n")) }
+    if let arranged = job.arranged { parts.append("They arranged some of it by hand, and the phone puts that on top of your code:\n\(arranged)") }
     if let problem = job.problem { parts.append("It just failed with this error: \(problem.localizedDescription)") }
     parts.append("Now they ask:\n\n\(job.request)")
     return parts.joined(separator: "\n\n")
   }
 
   /// Splits a reply into what to tell the person and the code. If there are several blocks, the last whole app wins.
+  /// The sketch never counts, even when the reply was cut off after it.
   static func split(_ reply: String) -> (note: String, code: String)? {
     let lines = reply.components(separatedBy: "\n")
     let fences = lines.indices.filter { lines[$0].hasPrefix("```") }
-    let blocks = stride(from: 0, to: fences.count - 1, by: 2).map { lines[(fences[$0] + 1)..<fences[$0 + 1]].joined(separator: "\n") }
+    let blocks = stride(from: 0, to: fences.count - 1, by: 2).filter { !lines[fences[$0]].hasPrefix("```sketch") }
+      .map { lines[(fences[$0] + 1)..<fences[$0 + 1]].joined(separator: "\n") }
     guard let code = blocks.last(where: { $0.contains("app(") }) else { return nil }
     return (lines[..<fences[0]].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), code)
   }

@@ -18,11 +18,24 @@ The agent writes one JavaScript file. It describes an app's state and which cont
 | `Wheel/Resources` | `prompt.md` is everything the agent is told. `prelude.js` is the runtime its code runs on |
 | `Wheel/Runtime` | Runs an app, stops endless loops, and tries every control on new code before you see it |
 | `Wheel/Primitives` | Draws the primitives |
+| `Wheel/Arrange` | Lets you rearrange an app by hand, and lays that over whatever code the agent writes |
+| `Wheel/Clay` | The pottery wheel, drawn with Metal |
 | `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
 | `Wheel/Library` | Stores each app's code versions separately from its data |
 | `Wheel/HomeScreen` | Lets Shortcuts open an app directly, which is how icons work |
 
 To add a primitive, name it in `prelude.js`, draw it in `NodeView.swift` and describe it in `prompt.md`.
+
+## While it's being made
+
+A new app takes about half a minute to a minute. The agent sends a rough sketch of the first screen ahead of the code, so there are two things to do meanwhile:
+
+- **Layout.** Move, hide, rename and restyle the sketched parts, or ask for a change to one. It all carries over to the finished app, and later versions keep it. You can do the same to any app from its menu, under Arrange.
+- **Icon.** Throw a pot on the wheel, glaze it and fire it. It becomes the app's icon, and its glaze the app's color.
+
+![A clay pot being shaped, the same pot glazed blue and fired, the sketch of a coffee app with its button moved to the top, and the finished app in the same order and color](assets/making.png)
+
+The time left comes from how fast the agent is writing and how long its other apps have been.
 
 ## Connectors
 
@@ -58,6 +71,7 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - Apps don't run in the background, so nothing updates until you open one.
 - Apps can't use photos, the camera, location or notifications yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen.
+- Games have no parts to arrange, so they only get the pottery wheel.
 
 ## License
 

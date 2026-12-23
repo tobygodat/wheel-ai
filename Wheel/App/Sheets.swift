@@ -56,15 +56,43 @@ private struct CodeView: View {
   }
 }
 
+/// Back to the wheel with an app that's already made.
+struct ClaySheet: View {
+  let app: AppRecord
+  @Environment(Library.self) private var library
+  @Environment(\.dismiss) private var dismiss
+  @State private var potter: Potter?
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if let potter {
+          ThrowView(potter: potter, name: app.name, fired: { library.fire($0, for: app.id) }, glazed: { glaze in
+            var arrangement = app.arrangement ?? .init()
+            arrangement.color = Arrangement.swap(arrangement.color, shown: app.color, to: glaze)
+            library.keep(arrangement, for: app.id)
+          })
+        }
+      }
+      .background(Color(uiColor: .systemGroupedBackground))
+      .navigationTitle("App icon").navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
+    }
+    .tint(.primary).interactiveDismissDisabled()
+    .onAppear { if potter == nil { potter = Potter(pot: app.pot, glaze: Glaze.all.contains { $0.name == app.color } ? app.color : nil) } }
+  }
+}
+
 /// iOS won't let an app add icons itself, so this hands over to Shortcuts, which can.
 struct HomeScreenSheet: View {
   let app: AppRecord
+  @Environment(Library.self) private var library
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     NavigationStack {
       VStack(spacing: 0) {
-        IconArt(symbol: app.symbol, tint: app.tint).frame(width: 64, height: 64).clipShape(.rect(cornerRadius: 15, style: .continuous))
+        IconArt(symbol: app.symbol, tint: app.tint, picture: library.picture(of: app)).frame(width: 64, height: 64).clipShape(.rect(cornerRadius: 15, style: .continuous))
         Text(app.name).font(.caption).padding(.top, 6)
         VStack(alignment: .leading, spacing: 16) {
           step(1, "Open Shortcuts with the button below.")

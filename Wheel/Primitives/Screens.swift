@@ -3,6 +3,9 @@ import SwiftUI
 extension EnvironmentValues {
   /// What sits at the top left of a stack's first screen: the host's button, or a sheet's close button.
   @Entry var hostButton: AnyView?
+  /// What takes the place of the app's own toolbar while it's being arranged.
+  @Entry var hostTitle: AnyView?
+  @Entry var hostAction: AnyView?
   @Entry var isSheet = false
 }
 
@@ -40,22 +43,27 @@ struct ScreenView: View {
   var isRoot = false
   @Environment(MiniApp.self) private var app
   @Environment(\.hostButton) private var hostButton
+  @Environment(\.hostTitle) private var hostTitle
+  @Environment(\.hostAction) private var hostAction
   @Environment(\.isSheet) private var isSheet
   @State private var query = ""
 
   var body: some View {
     let sheets = node.kids.filter { $0.kind == "Sheet" }
     let content = node.kids.filter { $0.kind != "Sheet" }
-    layout(content)
+    Group { if app.arranging { ArrangedScreen(node: node) } else { layout(content) } }
       .navigationTitle(node.string("text") ?? "")
       .navigationBarTitleDisplayMode(isRoot && !isSheet && !node.flag("compact") ? .large : .inline)
       .toolbar {
         if isRoot, let hostButton { ToolbarItem(placement: .topBarLeading) { hostButton } }
-        if let items = node.slots["toolbar"] { ToolbarItemGroup(placement: .topBarTrailing) { Kids(items) } }
+        if app.arranging {
+          if isRoot, let hostTitle { ToolbarItem(placement: .principal) { hostTitle } }
+          if let hostAction { ToolbarItem(placement: .topBarTrailing) { hostAction } }
+        } else if let items = node.slots["toolbar"] { ToolbarItemGroup(placement: .topBarTrailing) { Kids(items) } }
       }
       .modifier(Refreshing(node: node))
-      .modifier(Searching(node: node.slots["search"]?.first, query: $query))
-      .safeAreaBar(edge: .bottom) { if let bottom = node.slots["bottom"] { VStack(spacing: 8) { Kids(bottom) }.padding(.horizontal, 16).padding(.bottom, 8) } }
+      .modifier(Searching(node: app.arranging ? nil : node.slots["search"]?.first, query: $query))
+      .safeAreaBar(edge: .bottom) { if !app.arranging, let bottom = node.slots["bottom"] { VStack(spacing: 8) { Kids(bottom) }.padding(.horizontal, 16).padding(.bottom, 8) } }
       .sheet(item: Binding { sheets.first { app.screens[$0.id] != nil } } set: { if $0 == nil, let open = sheets.first(where: { app.screens[$0.id] != nil }) { app.send(open, "close") } }) { sheet in
         if let screen = app.screens[sheet.id] {
           StackView(root: screen, stack: sheet.id)

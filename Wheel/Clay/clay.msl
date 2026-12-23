@@ -1,0 +1,144 @@
+// Draws the wheel and the pot. The app compiles this itself the first time it's needed, so building
+// wheel.ai doesn't need Xcode's separate Metal download.
+#include <metal_stdlib>
+using namespace metal;
+
+constant float TAU = 6.2831853;
+
+struct Ring { float radius, height, t, inside, out, up, band, line; };
+
+struct Scene {
+  float4 glaze;     // the glaze's color
+  float angle;      // how far the wheel has turned
+  float coat;       // 0 bare clay, 1 glazed
+  float fired;      // 0 wet, 1 out of the kiln
+  float open;       // 0 a lump, 1 a pot
+  float zoom, base; // how large the pot is, and where its foot sits
+  float foot;       // the pot's radius where it meets the wheel
+  float kind;       // 0 pot, 1 wheel, 2 a soft shadow
+  float4 box;       // the shadow's middle and size
+  float tilt, across, sides, strength;
+  float room;       // how bright the room is, which is what steel shows
+};
+
+struct Point {
+  float4 position [[position]];
+  float3 normal;
+  float2 flat;      // on the wheel: where from above. In a shadow: -1 to 1
+  float t, inside, band, line, height;
+  float turn;       // around the pot, fixed to the clay
+};
+
+static float hash(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// `around` is how many steps x takes to come back to where it began, so nothing shows a seam.
+static float noise(float2 p, float around) {
+  float2 i = floor(p), f = fract(p), u = f * f * (3 - 2 * f);
+  float a = i.x, b = fmod(i.x + 1, around);
+  return mix(mix(hash(float2(a, i.y)), hash(float2(b, i.y)), u.x), mix(hash(float2(a, i.y + 1)), hash(float2(b, i.y + 1)), u.x), u.y);
+}
+static float bell(float x) { return exp(-x * x); }
+
+vertex Point clayPoint(uint v [[vertex_id]], uint i [[instance_id]], constant Ring *rings [[buffer(0)]], constant Scene &s [[buffer(1)]]) {
+  Point p;
+  if (s.kind == 2) {
+    float2 corner = float2(v & 1, v >> 1) * 2 - 1;
+    float2 at = s.box.xy + corner * s.box.zw;
+    p.position = float4(at.x / 180 - 1, 1 - at.y / 180, 0.999, 1);
+    p.flat = corner;
+    p.normal = 0; p.t = p.inside = p.band = p.line = p.height = p.turn = 0;
+    return p;
+  }
+  Ring r = rings[i + (v & 1)];
+  float a = float(v >> 1) / s.sides * TAU;
+  float x = sin(a), z = cos(a), radius = r.radius;
+  if (s.kind == 0) {
+    // Wet clay is never quite centered.
+    float loose = (0.5 + 0.9 * (1 - s.open)) * mix(1, 0.48, s.fired), b = a - s.angle;
+    radius += loose * (0.84 * cos(2 * b) + 0.37 * sin(3 * b) + sin(b) * sin(10 * r.t)) * smoothstep(0, 20, r.radius);
+  }
+  float depth = s.tilt * r.height + s.across * radius * z;
+  float2 at = float2(180 + radius * x * s.zoom, s.base + (-s.across * r.height + s.tilt * radius * z) * s.zoom);
+  p.position = float4(at.x / 180 - 1, 1 - at.y / 180, 0.5 - depth / 1200, 1);
+  p.normal = float3(r.out * x, r.up, r.out * z);
+  p.flat = float2(radius * x, radius * z);
+  p.t = r.t; p.inside = r.inside; p.band = r.band; p.line = r.line; p.height = r.height;
+  p.turn = a - s.angle;
+  return p;
+}
+
+static float3 pot(Point p, constant Scene &s) {
+  float3 n = normalize(p.normal);
+  float round = fract(p.turn / TAU), tall = p.height * 1.15;
+  // Fine throwing lines and grit catch the light.
+  float lines = noise(float2(round * 9, p.height * 1.9), 9) - 0.5;
+  n = normalize(n + float3(0, 1, 0) * lines * mix(0.16, 0.05, s.coat));
+
+  float wet = s.coat * smoothstep(0.024, 0.04, p.t), shine = wet * mix(0.2, 1, s.fired);
+  float front = saturate(n.z * s.across + s.tilt * n.y), side = abs(n.x);
+  float light = saturate(-0.61 * n.x + 0.64 * n.y + 0.46 * n.z);
+  float sky = saturate(0.6 * n.y + 0.32 * n.z + 0.42 * n.x), bounce = saturate(-n.y);
+  float low = smoothstep(0, 18, p.height);
+  float shade = (0.66 + 0.34 * low) * (1 - p.inside * 0.78);
+
+  float speck = noise(float2(round * 546, tall * 1.3), 546) + noise(float2(round * 260, tall * 0.62), 260) - 1;
+  float2 grit = float2(round * 231, tall * 0.42);
+  float fleck = smoothstep(0.985, 1, hash(floor(grit))) * smoothstep(0.62, 0.2, length(fract(grit) - 0.5));
+  float cloud = noise(float2(round * 6, p.t * 5), 6) - 0.5;
+
+  float3 bare = float3(0.788, 0.51, 0.369) * (1 + 0.05 * speck + 0.07 * cloud);
+  bare = mix(bare, bare * float3(0.9, 0.87, 0.85), (1 - s.fired) * 0.55 * noise(float2(round * 13, p.height * 0.24), 13));
+  float3 slip = float3(0.925, 0.918, 0.902), color = mix(s.glaze.rgb, slip, smoothstep(0.36, 0.5, p.band));
+  // Glaze pools in the hollows and thins on the ridges, and iron spots come through it.
+  color *= 1 + 0.2 * -p.line * 0.35 + 0.11 * cloud + 0.025 * speck;
+  color = mix(color, bare * 0.82, 0.22 * smoothstep(0.35, 0.75, p.line));
+  color = mix(color, mix(color, float3(0.79), 0.26), 1 - s.fired);
+  float3 body = mix(bare, color, wet);
+  body *= 1 - fleck * 0.42;
+
+  float window = bell((n.x + 0.43) * 11) * bell((n.y - 0.24) * 5) * saturate(n.z);
+  float strip = bell((n.x - 0.86) * 9) * bell((n.y - 0.05) * 2) * saturate(n.z);
+  float broad = bell((n.x + 0.46) * 5) * bell((n.y - 0.2) * 2.2) * saturate(n.z);
+  float edge = pow(1 - front, 4);
+  float gloss = edge * (0.04 + 0.1 * shine) + broad * (0.05 + 0.13 * shine) + strip * (0.03 + 0.12 * shine) + window * (0.03 + 0.42 * shine)
+    + pow(saturate(n.y), 4) * (0.03 + 0.14 * shine) + wet * 0.03 * side;
+  float3 lit = body * shade * (0.47 + light * 0.6 + 0.15 * sky + 0.12 * bounce);
+  return lit + shade * gloss * float3(1, 0.985, 0.96) + shade * float3(0, 0.004, 0.02) * sky;
+}
+
+static float3 wheel(Point p, constant Scene &s) {
+  float3 n = normalize(p.normal);
+  float r = length(p.flat);
+  float3 color;
+  if (n.y > 0.5) {
+    // Brushed steel: a bright cross that stays put while the rings and bolts turn.
+    float a = atan2(p.flat.y, p.flat.x);
+    float cross = pow(abs(cos(a + 0.62)), 5) * 0.12 + pow(abs(cos(a - 1.25)), 9) * 0.05;
+    color = mix(float3(0.77, 0.775, 0.79), float3(0.93, 0.93, 0.925), saturate(0.62 - p.flat.y / 360 + p.flat.x / 700)) + cross * smoothstep(8, 80, r);
+    color += (noise(float2(r * 5, 1), 4096) - 0.5) * 0.035;
+    float groove = abs(fract((r - 26) / 30 + 0.5) - 0.5) * 30;
+    color -= 0.2 * smoothstep(1.2, 0.2, groove) * step(20, r); color += 0.1 * smoothstep(1.1, 0.2, abs(groove - 1.5));
+    for (int k = 0; k < 2; k++) {
+      float b = s.angle + k * TAU / 2;
+      float d = length(p.flat - 135 * float2(sin(b), cos(b)));
+      color = mix(color, float3(0.6), smoothstep(4.4, 3.6, d)); color += 0.16 * smoothstep(1.1, 0.2, abs(d - 4.1));
+    }
+    // The pot's shadow falls away from the window.
+    float near = smoothstep(s.foot + 24, s.foot - 6, r), cast = smoothstep(s.foot + 74, s.foot - 10, length(p.flat - float2(34, -11)));
+    color *= 1 - max(near * 0.62, cast * 0.3) * s.strength;
+    color = mix(color, float3(0.24, 0.17, 0.14), smoothstep(s.foot + 2.4, s.foot, r) * s.strength);
+  } else {
+    float x = n.x;
+    color = float3(0.66) + 0.29 * bell((x + 0.42) * 2.1) + 0.1 * bell((x - 0.72) * 4) - 0.12 * smoothstep(0.7, 1, abs(x));
+    color *= mix(0.86, 1, smoothstep(-16, -3, p.height));
+  }
+  return color * s.room;
+}
+
+fragment float4 clayColor(Point p [[stage_in]], constant Scene &s [[buffer(1)]]) {
+  if (s.kind == 2) {
+    float d = saturate(1 - length(p.flat));
+    float a = s.strength * d * d * (3 - 2 * d);
+    return float4(float3(0.06, 0.05, 0.06) * a, a);
+  }
+  return float4(saturate(s.kind == 1 ? wheel(p, s) : pot(p, s)), 1);
+}

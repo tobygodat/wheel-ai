@@ -23,7 +23,14 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   /// "linear/create_issue" to make that kind of change.
   var allowed: Set<String> = []
 
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, allowed = "allowedSites" }
+  /// What the person set by hand. `name` and `color` above already include it.
+  var arrangement: Arrangement?
+  /// The pot thrown for its icon, and the color that picture was fired in.
+  var pot: Pot?
+  var fired: String?
+
+  // Everything added since build 1 is optional, because the apps already on a phone don't have it.
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {

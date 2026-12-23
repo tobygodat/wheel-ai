@@ -81,17 +81,17 @@ struct WheelMark: View {
   }
 }
 
+/// An app's icon: the pot thrown for it, or its symbol.
 struct IconArt: View {
   let symbol: String
   let tint: Color
+  var picture: UIImage?
   var body: some View {
     GeometryReader { box in
-      Rectangle().fill(tint.gradient)
-        .overlay { Image(systemName: symbol).font(.system(size: box.size.width * 0.5, weight: .medium)).foregroundStyle(.white) }
+      if let picture { Image(uiImage: picture).resizable() } else {
+        Rectangle().fill(tint.gradient)
+          .overlay { Image(systemName: symbol).font(.system(size: box.size.width * 0.5, weight: .medium)).foregroundStyle(.white) }
+      }
     }.aspectRatio(1, contentMode: .fit)
   }
-}
-
-extension Maker.Progress {
-  var words: String { looking ? "Looking at your data" : attempt > 1 ? "Fixing a problem" : lines == 0 ? "Thinking" : "\(lines) lines" }
 }

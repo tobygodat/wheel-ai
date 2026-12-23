@@ -1,7 +1,20 @@
 import SwiftUI
 
+/// The colors someone can glaze a pot, and an app, by hand. They read well on white, on black and under white text.
+nonisolated struct Glaze: Identifiable, Sendable {
+  let name: String, light: Int, dark: Int
+  var id: String { name }
+  static let all = [
+    Glaze(name: "Indigo", light: 0x524ED1, dark: 0x736FE3), Glaze(name: "Jade", light: 0x287965, dark: 0x358B73), Glaze(name: "Ocean", light: 0x226CB0, dark: 0x3681C4),
+    Glaze(name: "Plum", light: 0x95466B, dark: 0xB86188), Glaze(name: "Ochre", light: 0xAC5427, dark: 0xBD6538), Glaze(name: "Iron", light: 0x40444D, dark: 0x797E88),
+  ]
+  var color: Color { Color(uiColor: UIColor { UIColor(Palette.rgb($0.userInterfaceStyle == .dark ? dark : light)) }) }
+}
+
 nonisolated enum Palette {
-  static let names: [String: Color] = [
+  /// System colors in lower case, glazes with a capital.
+  static let names: [String: Color] = system.merging(Glaze.all.map { ($0.name, $0.color) }) { $1 }
+  private static let system: [String: Color] = [
     "red": .red, "orange": .orange, "yellow": .yellow, "green": .green, "mint": .mint, "teal": .teal, "cyan": .cyan,
     "blue": .blue, "indigo": .indigo, "purple": .purple, "pink": .pink, "brown": .brown, "gray": .gray,
     "white": .white, "black": .black, "clear": .clear, "primary": .primary, "secondary": .secondary,
@@ -25,9 +38,17 @@ nonisolated enum Palette {
 
   private static func hex(_ digits: Substring) -> Color? {
     let full = digits.count == 3 ? digits.map { "\($0)\($0)" }.joined() : String(digits)
-    guard full.count == 6, let n = UInt32(full, radix: 16) else { return nil }
-    return Color(red: Double(n >> 16 & 255) / 255, green: Double(n >> 8 & 255) / 255, blue: Double(n & 255) / 255)
+    guard full.count == 6, let n = Int(full, radix: 16) else { return nil }
+    return rgb(n)
   }
+  /// A named color as clay takes it, which is the same in light and dark.
+  static func pigment(_ name: String?) -> SIMD3<Float> {
+    var environment = EnvironmentValues()
+    environment.colorScheme = .light
+    let c = (name.flatMap { names[$0] } ?? Glaze.all[0].color).resolve(in: environment)
+    return SIMD3(c.red, c.green, c.blue)
+  }
+  static func rgb(_ n: Int) -> Color { Color(red: Double(n >> 16 & 255) / 255, green: Double(n >> 8 & 255) / 255, blue: Double(n & 255) / 255) }
 
   static func font(_ node: Node, default standard: Font = .body) -> Font {
     let weight = node.string("weight").flatMap { weights[$0] }
