@@ -194,6 +194,61 @@ struct BenchTests {
     again.delete(id)
   }
 
+  @Test func anIconPickedBeforeTheSketchSurvivesVersionsAndRelaunch() async throws {
+    let library = Library(root: root)
+    let id = library.make("a gym log", with: Script(["Here.\n```js\n\(parts)\n```"]))
+    let job = try #require(library.jobs[id])
+    library.choose(.print(.weights, .berry), for: id)
+    #expect(job.touched)
+    await job.task?.value
+    #expect(library[id]?.color == "teal")
+    try library.add(await made(parts.replacing("teal", with: "blue")), to: id, request: "blue")
+    let again = Library(root: root)
+    #expect(again[id]?.icon == .print(.weights, .berry) && again[id]?.color == "blue")
+    await again.use(version: 1, of: id)
+    #expect(again[id]?.icon == .print(.weights, .berry))
+    again.choose(.original, for: id)
+    #expect(again[id]?.icon == .original && again[id]?.symbol == "plus")
+    again.delete(id)
+  }
+
+  @Test func aPrintCanReplacePotteryWithoutLosingThePot() async throws {
+    let library = Library(root: root)
+    try library.add(await made(parts), to: "gym", request: "a gym log")
+    var pot = Pot.shaped(.bottle)
+    pot.decorate(.stripes)
+    pot.step = .fired
+    library.fire(pot, for: "gym")
+    let old = try #require(library["gym"])
+    #expect(library.picture(of: old) != nil)
+    library.choose(.print(.sprout, .sea), for: "gym")
+    let again = Library(root: root)
+    var app = try #require(again["gym"])
+    #expect(app.pot == pot && again.picture(of: app) == nil)
+    #expect(app.icon == .print(.sprout, .sea))
+    again.choose(.original, for: "gym")
+    #expect(again["gym"]?.icon == .original)
+    app.chosenIcon = nil // Before icon choices were stored.
+    let legacy = try JSONDecoder().decode(AppRecord.self, from: JSONEncoder().encode(app))
+    #expect(legacy.icon == .pot && again.picture(of: legacy) != nil)
+    again.delete("gym")
+  }
+
+  @Test func everySymbolAndColorProducesDistinctShortcutArtwork() throws {
+    var app = AppRecord(id: "art", name: "Prints", symbol: "plus", color: "teal")
+    var images = Set<Data>()
+    for motif in Motif.allCases {
+      if let symbol = motif.symbol { #expect(UIImage(systemName: symbol) != nil) }
+      for ink in Ink.allCases {
+        app.chosenIcon = .print(motif, ink)
+        let png = try #require(MiniAppEntity.png(app))
+        #expect(UIImage(data: png)?.size == CGSize(width: 360, height: 360))
+        images.insert(png)
+      }
+    }
+    #expect(images.count == Motif.allCases.count * Ink.allCases.count)
+  }
+
   @Test func theAgentsNewNameWinsOverAnOldOneByHand() async throws {
     let library = Library(root: root)
     try library.add(await made(parts), to: "abc", request: "a gym log")
@@ -271,6 +326,27 @@ struct ClayTests {
     let height = potter.pot.height
     potter.press(x: 0, y: 200); potter.press(x: 0, y: 120); potter.release()
     #expect(potter.pot.height == height)
+  }
+
+  @Test func presetsCanBeReshapedAndUndone() {
+    let potter = Potter()
+    potter.still = true
+    potter.shape(.bowl)
+    let bowl = potter.finished
+    potter.shape(.bottle)
+    #expect(potter.finished.height > bowl.height && potter.finished.open == 1)
+    potter.undo()
+    #expect(potter.finished == bowl)
+    potter.turn(to: .glaze)
+    potter.decorate(.stripes)
+    let stripes = potter.finished.bands
+    #expect(stripes.contains(1))
+    potter.decorate(.rim)
+    #expect(potter.finished.bands != stripes)
+    potter.undo()
+    #expect(potter.finished.bands == stripes)
+    potter.decorate(.plain)
+    #expect(potter.finished.bands.isEmpty)
   }
 
   @Test func theIconIsAPictureOfThePot() throws {

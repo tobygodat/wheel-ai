@@ -9,6 +9,7 @@ struct LibraryView: View {
   @State private var request = ""
   @State private var connecting = false
   @State private var deleting: AppRecord?
+  @State private var editingIcon: AppRecord?
   @State private var placing: AppRecord?
   @Namespace private var cards
 
@@ -30,6 +31,7 @@ struct LibraryView: View {
               .buttonStyle(Dimming()).matchedTransitionSource(id: tile.id, in: cards)
               .contextMenu {
                 if case .app(let app) = tile {
+                  Button("App Icon", systemImage: "app.badge.checkmark") { editingIcon = app }
                   Button("Add to Home Screen", systemImage: "plus.app") { placing = app }
                   Button("Delete", systemImage: "trash", role: .destructive) { deleting = app }
                 }
@@ -55,6 +57,7 @@ struct LibraryView: View {
     }
     .task(id: phase == .active && router.opened == nil) { if phase == .active, router.opened == nil { await library.refresh() } }
     .sheet(isPresented: $connecting) { ConnectView() }
+    .sheet(item: $editingIcon) { IconSheet(id: $0.id) }
     .sheet(item: $placing) { HomeScreenSheet(app: $0) }
     .confirmationDialog("Delete \(deleting?.name ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, titleVisibility: .visible, presenting: deleting) { app in
       Button("Delete App and Data", role: .destructive) { withAnimation { library.delete(app.id) } }
@@ -88,7 +91,7 @@ private struct AppCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack {
-        IconArt(symbol: app.symbol, tint: app.tint, picture: library.picture(of: app)).frame(width: 36, height: 36).clipShape(.rect(cornerRadius: 9, style: .continuous))
+        IconArt(symbol: app.symbol, tint: app.tint, choice: app.icon, picture: library.picture(of: app)).frame(width: 36, height: 36).clipShape(.rect(cornerRadius: 9, style: .continuous))
         Spacer()
         if changing { ProgressView().controlSize(.small) }
       }

@@ -81,14 +81,21 @@ struct WheelMark: View {
   }
 }
 
-/// An app's icon: the pot thrown for it, or its symbol.
+/// An app's icon: a chosen symbol, a fired pot, or its original symbol.
 struct IconArt: View {
   let symbol: String
   let tint: Color
+  var choice: IconChoice = .original
   var picture: UIImage?
   var body: some View {
     GeometryReader { box in
-      if let picture { Image(uiImage: picture).resizable() } else {
+      if case let .print(motif, ink) = choice {
+        ink.color.overlay {
+          IconGlyph(motif: motif, size: box.size.width * 0.49).foregroundStyle(.white)
+        }
+      } else if choice == .pot, let picture {
+        Image(uiImage: picture).resizable()
+      } else {
         Rectangle().fill(tint.gradient)
           .overlay { Image(systemName: symbol).font(.system(size: box.size.width * 0.5, weight: .medium)).foregroundStyle(.white) }
       }

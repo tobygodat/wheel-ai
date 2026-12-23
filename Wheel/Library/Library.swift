@@ -42,6 +42,7 @@ import SwiftUI
     var arrangement: Arrangement?
     var pot: Pot?
     var icon: Data?
+    var choice = IconChoice.original
     /// Changes asked for along the way, made as soon as this one is done.
     var asks: [String] = []
   }
@@ -148,6 +149,7 @@ import SwiftUI
     app.versions.append(version)
     app.current = version.id
     let (code, resets) = Arrangement.resets(in: made.code), bench = jobs[id]?.isNew == true ? jobs[id]?.bench : nil
+    if let bench { app.chosenIcon = bench.choice }
     if var arrangement = bench?.arrangement {
       // The sketch may have said something slightly different.
       arrangement.name?.was = made.checked.name
@@ -158,16 +160,22 @@ import SwiftUI
     dress(&app, in: made.checked)
     try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
     try Data(code.utf8).write(to: folder(id).appending(path: "v\(app.current).js"), options: .atomic)
-    if let pot = bench?.pot, let icon = bench?.icon { app.pot = pot; app.fired = app.color; hang(icon, for: id) }
+    if let pot = bench?.pot {
+      app.pot = pot
+      if let icon = bench?.icon { app.fired = app.color; hang(icon, for: id) }
+    }
     save(app)
     if let app = self[id], let open = running[id] { open.tint = app.tint; open.wear(app.arrangement ?? .init()); open.replace(code: code) }
     if running[id] == nil { Task { await refresh() } }
   }
 
   func use(version: Int, of id: String) async {
-    guard var app = self[id], let code = code(id, version) else { return }
+    guard let code = code(id, version) else { return }
+    let checked = await Checker.check(code: code, state: nil)
+    // Keep any icon or other edits made while this version was being checked.
+    guard var app = self[id] else { return }
     app.current = version
-    dress(&app, in: await Checker.check(code: code, state: nil))
+    dress(&app, in: checked)
     save(app)
     running[id]?.tint = app.tint
     running[id]?.replace(code: code)
@@ -186,7 +194,7 @@ import SwiftUI
   func keep(_ new: Arrangement, for id: String) {
     if let job = jobs[id], job.isNew {
       job.bench.arrangement = new
-      if let pot = job.bench.pot { job.bench.icon = Kiln.shared?.icon(pot, color: new.color?.now) }
+      if let pot = job.bench.pot { job.bench.icon = Kiln.shared?.icon(pot, color: new.color?.now ?? job.sketch?.color) }
     }
     guard var app = self[id] else { return }
     app.name = Arrangement.moved(app.name, from: app.arrangement?.name, to: new.name)
@@ -198,10 +206,27 @@ import SwiftUI
     running[id]?.wear(new)
   }
 
-  /// Makes a thrown pot the app's icon. Nil goes back to its symbol.
-  func fire(_ pot: Pot?, for id: String) {
-    if let job = jobs[id], job.isNew { job.bench.pot = pot; job.bench.icon = pot.flatMap { Kiln.shared?.icon($0, color: job.bench.arrangement?.color?.now) } }
+  /// Switching designs leaves the last fired pot on the shelf.
+  func choose(_ choice: IconChoice, for id: String) {
+    if let job = jobs[id], job.isNew {
+      job.touched = true
+      job.bench.choice = choice
+    } else if var app = self[id] {
+      app.chosenIcon = choice
+      save(app)
+    }
+  }
+
+  /// Makes a thrown pot the app's icon.
+  func fire(_ pot: Pot, for id: String) {
+    if let job = jobs[id], job.isNew {
+      job.touched = true
+      job.bench.choice = .pot
+      job.bench.pot = pot
+      job.bench.icon = Kiln.shared?.icon(pot, color: job.bench.arrangement?.color?.now)
+    }
     guard var app = self[id] else { return }
+    app.chosenIcon = .pot
     app.pot = pot
     app.fired = nil
     fire(&app)
@@ -224,7 +249,7 @@ import SwiftUI
 
   /// The picture of an app's pot, if it has one.
   func picture(of app: AppRecord) -> UIImage? {
-    guard app.pot != nil else { return nil }
+    guard app.icon == .pot, app.pot != nil else { return nil }
     if pictures[app.id] == nil { pictures[app.id] = (try? Data(contentsOf: folder(app.id).appending(path: "icon.png"))).flatMap(UIImage.init) }
     return pictures[app.id]
   }

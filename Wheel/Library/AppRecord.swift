@@ -29,8 +29,12 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var pot: Pot?
   var fired: String?
 
+  /// Older records only stored the pot. Keep it available when another design is selected.
+  var chosenIcon: IconChoice?
+  var icon: IconChoice { chosenIcon ?? (pot == nil ? .original : .pot) }
+
   // Everything added since build 1 is optional, because the apps already on a phone don't have it.
-  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, allowed = "allowedSites" }
+  enum CodingKeys: String, CodingKey { case id, name, symbol, color, glance, created, current, versions, arrangement, pot, fired, chosenIcon, allowed = "allowedSites" }
 
   /// How the version in use came about, oldest first. Versions made and then abandoned aren't part of it.
   var lineage: [Version] {

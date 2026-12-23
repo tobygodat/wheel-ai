@@ -7,6 +7,7 @@ struct ArrangePanel: View {
   let symbol: String
   /// The app's color now, and the one the agent chose.
   let color: String, original: String
+  let choice: IconChoice
   var picture: UIImage?
   let makeIcon: () -> Void
   let ask: (String) -> Void
@@ -27,8 +28,8 @@ struct ArrangePanel: View {
   private var whole: some View {
     VStack(spacing: 12) {
       HStack(spacing: 12) {
-        Button(action: makeIcon) { IconArt(symbol: symbol, tint: Palette.names[color] ?? .gray, picture: picture).frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 10, style: .continuous)) }
-          .buttonStyle(Dimming()).accessibilityLabel("Throw a pot for the icon")
+        Button(action: makeIcon) { IconArt(symbol: symbol, tint: Palette.names[color] ?? .gray, choice: choice, picture: picture).frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 10, style: .continuous)) }
+          .buttonStyle(Dimming()).accessibilityLabel("Change app icon")
         TitleField(prompt: "Name", title: name, font: .title3.weight(.semibold)) { new in app.arrange { $0.name = Arrangement.swap($0.name, shown: name, to: new) } }
         if app.arrangement != Arrangement() { Button("Reset") { withAnimation(.snappy) { app.arrange { $0 = Arrangement() } } }.font(.subheadline).tint(.secondary) }
       }

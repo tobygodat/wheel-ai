@@ -18,7 +18,7 @@ struct AppScreen: View {
   /// The new app being watched. If the person is busy with it when it's done, it stays until they open it.
   @State private var watched: Library.Job?
 
-  enum Sheet: Identifiable { case change, versions, permissions, place, connect, clay; var id: Self { self } }
+  enum Sheet: Identifiable { case change, versions, permissions, place, connect, icon; var id: Self { self } }
 
   var body: some View {
     let job = library.jobs[id], record = library[id]
@@ -55,7 +55,7 @@ struct AppScreen: View {
       case .permissions: if let record { PermissionsView(app: record) }
       case .place: if let record { HomeScreenSheet(app: record) }
       case .connect: ConnectView()
-      case .clay: if let record { ClaySheet(app: record) }
+      case .icon: IconSheet(id: id)
       }
     }
     .alert(job?.needs.flatMap(connectors.name).map { "This needs \($0)" } ?? "That change didn't work", isPresented: $failed) {
@@ -82,7 +82,7 @@ struct AppScreen: View {
         .environment(\.hostAction, AnyView(Button("Done") { withAnimation(.smooth) { app.arranging = false } }.fontWeight(.semibold)))
       if app.arranging {
         ArrangePanel(app: app, name: record.name, symbol: record.symbol, color: record.color, original: Arrangement.moved(record.color, from: record.arrangement?.color, to: nil),
-                     picture: library.picture(of: record), makeIcon: { sheet = .clay }, ask: { ask($0) })
+                     choice: record.icon, picture: library.picture(of: record), makeIcon: { sheet = .icon }, ask: { ask($0) })
           .background { Color(uiColor: .secondarySystemGroupedBackground).ignoresSafeArea(edges: .bottom) }
           .transition(.move(edge: .bottom))
       }
@@ -116,6 +116,7 @@ struct AppScreen: View {
         Button("Change This App", systemImage: "square.and.pencil") { sheet = connection.agent == nil ? .connect : .change }
       }
       Button("Arrange", systemImage: "rectangle.3.group") { withAnimation(.smooth) { app?.arranging = true } }.disabled(app?.tree == nil || app?.problem != nil)
+      Button("App Icon", systemImage: "app.badge.checkmark") { sheet = .icon }
       Button("Versions", systemImage: "clock.arrow.circlepath") { sheet = .versions }
       if !record.allowed.isEmpty { Button("Permissions", systemImage: "hand.raised") { sheet = .permissions } }
       Button("Add to Home Screen", systemImage: "plus.app") { sheet = .place }

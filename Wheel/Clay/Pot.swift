@@ -26,6 +26,35 @@ nonisolated struct Pot: Codable, Hashable, Sendable {
         walls: curve { t in mix(10, 6.6, u) + 9 * bell(t / 0.18) })
   }
 
+  enum Form: String, CaseIterable { case bowl, vase, bottle }
+
+  /// Starting profiles. Each can still be pulled and pinched like hand-thrown clay.
+  static func shaped(_ form: Form) -> Pot {
+    var pot = thrown(1)
+    switch form {
+    case .bowl:
+      pot.height = 103
+      pot.radii = curve { t in 42 + 74 * sin(t * 1.42) }
+    case .vase: break
+    case .bottle:
+      pot.height = 222
+      pot.radii = curve { t in 54 + 11 * bell((t - 0.3) / 0.32) - 32 * smooth(0.52, 0.81, t) + 6 * bell((t - 0.98) / 0.036) }
+    }
+    return pot
+  }
+
+  enum Pattern: String, CaseIterable { case plain, rim, stripes }
+
+  mutating func decorate(_ pattern: Pattern) {
+    bands = []
+    switch pattern {
+    case .plain: break
+    case .rim: brush(from: 0.88, to: 0.97)
+    case .stripes:
+      for t: Float in [0.33, 0.43, 0.53] { brush(from: t, to: t + 0.02) }
+    }
+  }
+
   // MARK: Hands
 
   /// One small move of a finger touching the clay at `t`: `out` is away from the middle and `down` is down the
