@@ -170,6 +170,7 @@
   }, (message) => reject(new Error(message))));
   g.get = (url) => wait((yes, no) => host.get(String(url), yes, no));
   g.tool = (connector, name, args) => wait((yes, no) => host.tool(String(connector), String(name), JSON.stringify(args ?? {}), yes, no));
+  g.other = (id) => wait((yes, no) => host.other(String(id), yes, no));
   g.open = (url) => host.open(String(url));
   const stop = (id) => { delete timers[id]; host.cancel(id); };
   const timer = (seconds, repeats, fn) => {
@@ -197,6 +198,8 @@
     },
     // Just the line for the library and the reminders, without opening the app.
     glance(text) { load(text); return JSON.stringify({ line: glance() ?? "", reminders: reminders() }); },
+    // The data as this code has it, for another app to read.
+    data(text) { load(text); return JSON.stringify(state); },
     // Made-up data for pictures of the app in use. The person's own app never sees it.
     sample() {
       if (!def?.sample) return null;

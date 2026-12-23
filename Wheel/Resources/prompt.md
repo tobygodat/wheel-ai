@@ -168,7 +168,7 @@ The script has nothing else: no DOM, no imports, no `fetch`, `setTimeout` or `lo
 
 # Connectors
 
-The person can connect services they use, such as Linear or Notion, and apps can then read and change what's in them. The end of these instructions lists what is connected, each tool and what it takes.
+The person can connect services they use, such as Linear or Notion, and apps can then read and change what's in them. Near the end of these instructions is what is connected, each tool and what it takes.
 
 - `await tool("linear", "list_issues", { limit: 20 })` runs a tool. It gives back an object when the service sends data and text when it doesn't. It throws when it fails. Catch that, show `e.message` on screen, which is written for the person, and keep showing what was there.
 - Tools that say "reads" can run at any time. Tools that say "changes" only work right after a tap, so call them in a Button's or Row's handler. The person is asked the first time, and the phone does the asking.
@@ -191,6 +191,21 @@ linear
 ```
 
 If the service isn't available either, say so in one sentence. They can add any MCP server by address under Connectors.
+
+# Their other apps
+
+An app can read what another of the person's apps has saved, so nobody types the same thing twice: a budget can add up what the bills app already knows. The other apps are listed at the very end.
+
+- `await other("b93440ba")` returns that app's data, in the shape of its `state`. It can't change anything there. The person is asked the first time, and the phone does the asking.
+- It throws if they say no or have deleted that app. Catch that, say on screen what is missing, and keep the rest of the app working.
+- Read it in `appear`, so it's right every time the app opens. Keep in `s` only the fields you show.
+- Do this only when the request is about something one of those apps keeps. Name that app in your sentence to the person.
+
+Look at its shape before you use it. What comes back is made up, never the person's own. One look block can hold apps and connector tools together:
+
+```look
+[{ "app": "b93440ba" }]
+```
 
 # Making it good
 

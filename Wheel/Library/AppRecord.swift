@@ -20,17 +20,21 @@ nonisolated struct AppRecord: Codable, Identifiable, Hashable, Sendable {
   var current = 0
   var versions: [Version] = []
   /// What the person has let it use: "api.example.com" to load from a site, "linear" to read from a connector,
-  /// "linear/create_issue" to make that kind of change.
+  /// "linear/create_issue" to make that kind of change, "app:b93440ba" to read what another app has saved.
   var allowed: Set<String> = []
-  /// The services it has ever been let into. What it saved from them stays after the permission goes.
+  /// The services and apps it has ever been let into. What it saved from them stays after the permission goes.
   var used: Set<String>?
-  var services: Set<String> { (used ?? []).union(allowed.compactMap(Self.service)) }
+  var sources: Set<String> { (used ?? []).union(allowed.compactMap(Self.source)) }
 
-  /// The service a permission is for. A site's name always has a dot in it, and a service's id never does.
-  static func service(_ permission: String) -> String? {
+  /// The service or app a permission is for. A site's name always has a dot in it, and the others never do.
+  static func source(_ permission: String) -> String? {
     let id = String(permission.prefix { $0 != "/" })
     return id.contains(".") ? nil : id
   }
+  /// What it's called to read this app.
+  static func reading(_ id: String) -> String { "app:" + id }
+  /// The app a permission lets it read, if that's what it's for.
+  static func app(_ permission: String) -> String? { permission.hasPrefix("app:") ? String(permission.dropFirst(4)) : nil }
 
   /// What it wants to remind the person of, and whether they said yes. Nil until it asks.
   var reminders: [Reminder]?

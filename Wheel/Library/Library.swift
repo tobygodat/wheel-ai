@@ -136,14 +136,30 @@ import SwiftUI
     // What was asked for while the last one was being worked on still comes after this.
     job.bench.asks = jobs[id]?.bench.asks ?? []
     (job.view, job.restarts) = (view, restarts)
-    start(job, Maker.Job(request: request, code: code, state: state(id), isPrivate: isPrivate(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: arranged?.brief, view: view), agent)
+    let readers = apps.filter { $0.allowed.contains(AppRecord.reading(id)) }.map(\.name)
+    start(job, Maker.Job(request: request, code: code, state: state(id), isPrivate: isPrivate(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: arranged?.brief, view: view, readers: readers), agent)
   }
 
   /// True if the app has read from a service the agent isn't allowed to look at, or one that's gone.
   /// Then neither its screens nor its data go to the agent.
   func isPrivate(_ id: String) -> Bool {
-    guard let app = self[id], let connectors else { return false }
-    return app.services.contains { connectors[$0]?.agentCanLook != true }
+    guard let connectors else { return false }
+    return reach(id).contains { connectors[$0]?.agentCanLook != true }
+  }
+
+  /// Every service this app's data can have come from, its own and those of the apps it has read.
+  private func reach(_ id: String) -> Set<String> {
+    var found: Set<String> = [], seen: Set<String> = [], next = [id]
+    while let id = next.popLast() {
+      guard seen.insert(id).inserted, let app = self[id] else { continue }
+      for source in app.sources { if let other = AppRecord.app(source) { next.append(other) } else { found.insert(source) } }
+    }
+    return found
+  }
+
+  private func neighbor(_ id: String) -> Neighbor? {
+    guard let app = self[id], let code = code(id, app.current) else { return nil }
+    return Neighbor(id: id, name: app.name, request: app.versions.first?.request ?? "", code: code, state: state(id))
   }
 
   func retry(_ job: Job, with agent: any Agent) { retry(job, restarts: 0, with: agent) }
@@ -194,6 +210,7 @@ import SwiftUI
           try await connectors?.look(service, tool, arguments, for: agent.company) ?? ""
         }
         maker.shoot = { made in await self.sit(job, made, work) }
+        maker.apps = apps.lazy.filter { $0.id != job.id }.prefix(30).compactMap { self.neighbor($0.id) }
         let made = try await maker.make(work) { progress in await self.follow(job, progress) }
         guard !Task.isCancelled else { return }
         if job.steady { Pace.record(seconds: (job.passedAt ?? .now).timeIntervalSince(job.began), letters: job.letters, sitting: job.passedAt.map { Date.now.timeIntervalSince($0) }, pace) }
@@ -425,13 +442,13 @@ import SwiftUI
     }, allow: { [weak self] permission in
       guard let self, var app = self[id] else { return }
       app.allowed.insert(permission)
-      app.used = app.services
+      app.used = app.sources
       save(app)
     }, keep: { [weak self] in self?.keep($0, for: id) }, remind: { [weak self] list in
       guard let self, self[id] != nil, visits[id] == visit else { return false }
       note(list, for: id)
       return self[id]?.reminding == nil && !list.isEmpty
-    }, reminding: { [weak self] yes in Task { await self?.remind(yes, for: id) } })
+    }, reminding: { [weak self] yes in Task { await self?.remind(yes, for: id) } }, neighbor: { [weak self] in $0 == id ? nil : self?.neighbor($0) })
     running[id] = app
     return app
   }
@@ -456,7 +473,7 @@ import SwiftUI
 
   func revoke(_ permission: String, from id: String) {
     guard var app = self[id] else { return }
-    app.used = app.services
+    app.used = app.sources
     app.allowed.remove(permission)
     running[id]?.revoke(permission)
     save(app)
@@ -487,6 +504,14 @@ import SwiftUI
 
   func delete(_ id: String) {
     cancel(id)
+    // An app that has read this one can still hold some of it, and with that whatever this one got from a service.
+    let permission = AppRecord.reading(id), reach = reach(id)
+    for var app in apps where app.sources.contains(permission) {
+      app.used = app.sources.union(reach).subtracting([permission])
+      app.allowed.remove(permission)
+      running[app.id]?.revoke(permission)
+      save(app)
+    }
     running[id] = nil
     apps.removeAll { $0.id == id }
     reminders?.sync(apps)
