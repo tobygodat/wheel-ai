@@ -51,6 +51,8 @@ import UIKit
   @ObservationIgnored private var lastMove = Date.now
   /// How many times in a row it was woken before it was due.
   @ObservationIgnored private var hurry = 0
+  /// How many times in a row something else had to happen first.
+  @ObservationIgnored private var waits = 0
   /// Has iOS let it finish if wheel.ai goes away while there's something to send.
   @ObservationIgnored private var hold: Hold?
 
@@ -90,7 +92,7 @@ import UIKit
   }
 
   private func run() async {
-    var clashes = 0, missing = 0, waits = 0
+    var clashes = 0, missing = 0
     while !Task.isCancelled {
       if let closing { look(); if !isBehind || closing.isOver { return finish() } }
       var pause: Double
@@ -119,8 +121,8 @@ import UIKit
           if missing > 2 { return desk.over() }
           pause = 2
         case CloudTrouble.away(let words, let seconds): (trouble, pause) = (words + " What you do here goes through later.", seconds)
-        // It gets the same again each time, so it asks less and less often.
-        case CloudTrouble.wait(let words, let seconds): waits += 1; (trouble, pause) = (words, seconds < 15 ? seconds : min(120, seconds * Double(waits)))
+        // It gets the same again each time, so it asks less often.
+        case CloudTrouble.wait(let words, let seconds): waits += 1; (trouble, pause) = (words, seconds < 15 ? seconds : max(seconds, min(45, seconds * Double(waits))))
         // Something iOS cut short.
         case is CancellationError: pause = 2
         default: (trouble, pause) = (error.localizedDescription, 15)
@@ -153,9 +155,11 @@ import UIKit
     if let found = news.found[.app], found.tag != tags[.app] {
       var read: (parcel: Parcel, edition: Int)?
       do { read = try place.open(found.content) } catch { if !place.isHost, error as? Problem == Place.newer { throw error } }
-      // The phone that shares it goes by its own code. If anything else is there, it puts that right.
-      if place.isHost { told = read.map { Room.mark($0.parcel.code) }; edition = max(edition, read?.edition ?? 0) }
-      else if let read, read.edition > edition, !Source(read.parcel.code).isWeb { (parcel, edition) = read }
+      if place.isHost { told = read.map { Room.mark($0.parcel.code) } }
+      if let read, read.edition > edition, !Source(read.parcel.code).isWeb { (parcel, edition) = read }
+      // The phone that shares it goes by its own code. If anything else is there, it puts that right. Only not if it's newer
+      // and signed: then this is an old phone, and the app has moved to a new one with everything else that was on it.
+      if place.isHost, let new = parcel { parcel = nil; if new.code != app.code { desk.update(new) } }
       tags[.app] = found.tag
     }
     if news.gone.contains(.data) {
@@ -182,6 +186,7 @@ import UIKit
   private func hear(_ found: News.Found, parcel: Parcel?, in app: MiniApp) throws {
     // It's the same one as before.
     if found.tag == unfit { throw Self.hidden }
+    if let slow, slow.tag == found.tag, slow.at > .now - 21 { throw CloudTrouble.wait(Self.words, 5) }
     var contents: Contents?
     do { contents = try Contents(found.content) } catch { guard place.isHost else { throw error } }
     let code = Room.mark(app.code), heard = contents?.heard[app.me] ?? 0, falls = app.falls
@@ -205,7 +210,7 @@ import UIKit
     }
     if state == nil, contents != nil {
       // It took too long. That can be the phone, so it gets a second try. The app needs a moment before that.
-      if app.falls != falls, slow != found.tag { slow = found.tag; throw CloudTrouble.wait(Self.words, 25) }
+      if app.falls != falls, slow?.tag != found.tag { slow = (found.tag, .now); throw CloudTrouble.wait(Self.words, 25) }
       guard place.isHost else { unfit = found.tag; throw Self.hidden }
       if !hasTold { app.tell("Someone's change didn't fit", "This app couldn't show it. Everyone is back to how it is on this phone.") }
       hasTold = true
@@ -216,7 +221,7 @@ import UIKit
     memory.isPrivate = contents?.isPrivate
   }
   /// Data that took too long to show, and data that can't be shown.
-  @ObservationIgnored private var slow: Stamp?
+  @ObservationIgnored private var slow: (tag: Stamp, at: Date)?
   @ObservationIgnored private var unfit: Stamp?
   @ObservationIgnored private var hasTold = false
   private static let words = "This phone couldn't show the latest change.", hidden = CloudTrouble.wait(words, 15)
@@ -237,7 +242,9 @@ import UIKit
       memory = next
     }
     guard Self.isBehind(memory, state: state, code: code, isHost: place.isHost, isPrivate: isPrivate) else { return nil }
-    let pack = { [memory] (state: String, number: Int) in try Contents(state: state, code: code, heard: memory.heard.merging([app.me: number]) { $1 }, isPrivate: isPrivate).packed() }
+    // Nobody has that many phones in one, so somebody made those names up.
+    let others = memory.heard.count < Contents.names ? memory.heard : [:]
+    let pack = { (state: String, number: Int) in try Contents(state: state, code: code, heard: others.merging([app.me: number]) { $1 }, isPrivate: isPrivate).packed() }
     var new = (state: memory.sent ?? state, number: memory.sent == nil ? memory.number + 1 : memory.number), data = try? pack(new.state, new.number)
     // There's too much in what's on its way. By now there may be less.
     if data == nil, memory.sent != nil { new = (state, memory.number + 1) }
@@ -279,7 +286,6 @@ import UIKit
   /// Lets go of the app once what was last done in it has gone out, or can't. Then `done` is called.
   func close(done: @escaping () -> Void = {}) {
     closing = Closing(app, done)
-    closing?.isOver = trouble != nil
     app?.changed = nil
     if hold == nil { hold = Hold() }
     isWoken = true

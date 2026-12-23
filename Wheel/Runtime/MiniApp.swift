@@ -216,7 +216,11 @@ import SwiftUI
   /// Draws again after time away. It may be tomorrow by now.
   func wake() { perform(animated: false) { try $0.redraw() } }
 
-  func close() {
+  func close() { isClosed = true; stopAll() }
+  /// It can still get new data and new code after that, while the last of it goes out. It just doesn't do anything by itself.
+  @ObservationIgnored private var isClosed = false
+
+  private func stopAll() {
     pages.values.forEach { $0.close() }
     // Whatever a page was asking has to hear something.
     let unanswered = ([question] + waiting).compactMap { $0?.wish }.filter(\.isPage)
@@ -231,7 +235,7 @@ import SwiftUI
   }
 
   private func load() {
-    close()
+    stopAll()
     let unanswered = ([question] + waiting).compactMap { $0?.wish }
     waiting = []
     question = nil
@@ -440,7 +444,9 @@ import SwiftUI
   }
 
   /// Something wheel.ai has to say about this app.
-  func tell(_ title: String, _ message: String) { ask(Question(title: title, message: message, action: "")) }
+  func tell(_ title: String, _ message: String) { if let later { later(title, message) } else { ask(Question(title: title, message: message, action: "")) } }
+  /// Takes what there is to say once nobody is looking at the app any more.
+  @ObservationIgnored var later: ((_ title: String, _ message: String) -> Void)?
 
   /// Puts what the person set by hand on top of what the code drew.
   private func dress() {
@@ -519,6 +525,7 @@ import SwiftUI
   }
 
   private func startTimer(_ id: Int, _ seconds: Double, _ repeats: Bool) {
+    guard !isClosed else { return }
     timers[id] = Task { [weak self] in
       repeat {
         try? await Task.sleep(for: .seconds(seconds))

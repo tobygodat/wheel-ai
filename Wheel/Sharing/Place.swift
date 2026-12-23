@@ -38,22 +38,23 @@ nonisolated struct Place: Codable, Hashable, Sendable {
   static let format = 1.0
   static let newer = Problem(message: "This app comes from a newer wheel.ai. Update yours to go on together.")
 
-  /// The app as it's kept there. `edition` goes up with each one, so an old one can't be put back.
+  /// The app as it's kept there. `edition` goes up with each one, so an old one can't be put back. What's signed starts with
+  /// the format that's in it, which isn't always the latest one.
   private struct Sealed: Codable { var format = Place.format, edition: Int, parcel: Data, signature: Data }
-  private static func words(_ edition: Int, _ parcel: Data) -> Data { Data("wheel.ai app \(Int(format)) \(edition)\n".utf8) + parcel }
+  private static func words(_ format: Double, _ edition: Int, _ parcel: Data) -> Data { Data("wheel.ai app \(format) \(edition)\n".utf8) + parcel }
 
   func seal(_ parcel: Parcel, edition: Int) throws -> Data {
     guard let key else { throw Problem(message: "Only the phone that shares an app can change it.") }
     let parcel = try JSONEncoder().encode(parcel)
     guard parcel.count <= Piece.app.limit / 2 else { throw Problem(message: "This app is too big to share through iCloud.") }
-    return try JSONEncoder().encode(Sealed(edition: edition, parcel: parcel, signature: Curve25519.Signing.PrivateKey(rawRepresentation: key).signature(for: Self.words(edition, parcel))))
+    return try JSONEncoder().encode(Sealed(edition: edition, parcel: parcel, signature: Curve25519.Signing.PrivateKey(rawRepresentation: key).signature(for: Self.words(Self.format, edition, parcel))))
   }
 
   /// Reads an app that was kept there. Throws unless it comes from the phone that shares it.
   func open(_ data: Data) throws -> (parcel: Parcel, edition: Int) {
     if data.count <= Piece.app.limit, let format = Format(data), format.format > Self.format { throw Self.newer }
     guard data.count <= Piece.app.limit, let sealed = try? JSONDecoder().decode(Sealed.self, from: data), let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes),
-          key.isValidSignature(sealed.signature, for: Self.words(sealed.edition, sealed.parcel)) else {
+          key.isValidSignature(sealed.signature, for: Self.words(sealed.format, sealed.edition, sealed.parcel)) else {
       throw Problem(message: "This app was changed by someone who doesn't share it. Ask whoever does to open it, and try again.")
     }
     if let format = Format(sealed.parcel), format.format > Double(Parcel.latest) { throw Self.newer }
@@ -86,11 +87,14 @@ nonisolated struct Contents: Codable, Equatable, Sendable {
 
   init(state: String, code: String, heard: [String: Int] = [:], isPrivate: Bool = false) { (self.state, self.code, self.heard, self.isPrivate) = (state, code, heard, isPrivate) }
 
+  /// How many phones can be in `heard`. iCloud lets 100 people into one.
+  static let names = 1_000
+
   init(_ data: Data) throws {
-    let limit = Place.Piece.data.limit
+    let names = Self.names, limit = Place.Piece.data.limit
     if data.count <= limit, let format = Format(data), format.format > Place.format { throw Place.newer }
-    // iCloud lets 100 people into one, and a phone's name has 8 letters.
-    guard data.count <= limit, let contents = try? JSONDecoder().decode(Contents.self, from: data), contents.heard.count <= 1_000, contents.heard.keys.allSatisfy({ $0.utf8.count <= 16 }) else { throw Problem(message: "What's in this app can't be read. The phone that shares it can put that right.") }
+    // A phone's name has 8 letters.
+    guard data.count <= limit, let contents = try? JSONDecoder().decode(Contents.self, from: data), contents.heard.count <= names, contents.heard.keys.allSatisfy({ $0.utf8.count <= 16 }) else { throw Problem(message: "What's in this app can't be read. The phone that shares it can put that right.") }
     self = contents
   }
 

@@ -79,16 +79,18 @@ private final class Doors: NSObject, UIApplicationDelegate {
   /// Opens an invitation that came through iCloud.
   func receive(_ metadata: CKShare.Metadata) {
     guard let welcome = ICloud.welcome(metadata) else { return show(.problem("That invitation can't be opened.")) }
+    Shared.library.expect(welcome)
+    guard Shared.library.apps.contains(where: { $0.place?.zone == welcome.place.zone }) else { return show(.welcome(welcome)) }
     // They may be let in again, with the app still here from the last time.
-    if Shared.library.apps.contains(where: { $0.place?.zone == welcome.place.zone }) { Task { try? await Shared.library.join(welcome) } }
-    receive(.welcome(welcome)) { $0.place?.zone == welcome.place.zone }
+    Task { do { present(try await Shared.library.join(welcome)) } catch { show(.problem(error.localizedDescription)) } }
   }
 
   /// Shows an invitation, or the app it's for if they have that already, open or not.
   private func receive(_ new: Arrival, unless isTheirs: (AppRecord) -> Bool) {
-    guard let app = Shared.library.apps.first(where: isTheirs) else { return show(new) }
-    if direct != app.id, opened?.id != app.id { showLibrary(); opened = .init(id: app.id) }
+    if let app = Shared.library.apps.first(where: isTheirs) { present(app.id) } else { show(new) }
   }
+
+  private func present(_ id: String) { if direct != id, opened?.id != id { showLibrary(); opened = .init(id: id) } }
 
   /// Something being brought in. The library shows it.
   var delivery: Delivery?

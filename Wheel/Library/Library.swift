@@ -518,10 +518,11 @@ import SwiftUI
   /// wheel.ai is in front again. It may have been away for days.
   func wake() {
     boards.values.forEach { $0.wake() }
-    if !leaving.isEmpty { Task { await settle() } }
+    // It may be an invitation back to one of them that brought them here.
+    if !leaving.isEmpty { Task { try? await Task.sleep(for: .seconds(2)); await settle() } }
     // What was done in one of these without a connection. Opening it out of sight for a moment sends that.
     for app in apps where app.place != nil && running[app.id] == nil && closing[app.id] == nil && isBehind(app) {
-      _ = open(app.id)
+      _ = open(app.id, unseen: true)
       close(app.id)
     }
   }
@@ -534,8 +535,11 @@ import SwiftUI
   private func memory(_ id: String) -> Room.Memory? { try? JSONDecoder().decode(Room.Memory.self, from: Data(contentsOf: folder(id).appending(path: "shared.json"))) }
 
   func settle() async {
-    for place in leaving where (try? await cloud.leave(place)) != nil { leaving.removeAll { $0 == place } }
+    for place in leaving where leaving.contains(place) { if (try? await cloud.leave(place)) != nil { leaving.removeAll { $0 == place } } }
   }
+
+  /// They're invited again to one they left, before that has gone through.
+  func expect(_ welcome: Welcome) { leaving.removeAll { $0.zone == welcome.place.zone } }
 
   /// Gets an app that someone shares through iCloud, with what's in it.
   func join(_ welcome: Welcome) async throws -> String {
@@ -547,8 +551,7 @@ import SwiftUI
       return mine.id
     }
     place.account = try await cloud.account()
-    // They left it a while ago, and that hasn't gone through yet.
-    leaving.removeAll { $0.zone == place.zone }
+    expect(welcome)
     try await cloud.accept(welcome)
     let news = try await cloud.news(in: place, since: nil)
     guard let app = news.found[.app], let data = news.found[.data] else { throw Problem(message: "It isn't there yet. Whoever shares it has to open it once. Then try again.") }
@@ -584,11 +587,10 @@ import SwiftUI
       // The code on screen, which is the one the data goes with.
       if let app { parcel?.code = app.code }
       return parcel
-    }, update: { [weak self, weak app] in self?.follow($0, for: id, app) }, over: { [weak self] in
-      guard let self else { return }
-      if record.place == nil { unshare(id) } else { separate(id) }
-      // Nobody is looking while it closes. They hear it when they open it again.
-      if let app = running[id] { Self.part(app) } else if var app = self[id] { app.isParted = true; save(app) }
+    }, update: { [weak self, weak app] in self?.follow($0, for: id, app) }, over: { [weak self, weak app] in
+      let open = app
+      if record.place == nil { self?.unshare(id) } else { self?.separate(id) }
+      open?.tell("This isn't shared any more", "You keep the app, with what's in it now.")
     }, isPrivate: { [weak self] in self?.isPrivate(id) == true }, makePrivate: { [weak self] in self?.makePrivate(id) })
     if let place = record.place { boards[id] = Board(place, app: app, desk: desk, cloud: cloud) }
     else if let seat = record.seat { rooms[id] = Room(seat, app: app, desk: desk) }
@@ -617,7 +619,12 @@ import SwiftUI
     if running[id] !== open { open?.close() }
   }
 
-  private static func part(_ app: MiniApp) { app.tell("This isn't shared any more", "You keep the app, with what's in it now.") }
+  /// Keeps what there is to say about an app until the person next opens it.
+  private func leaveWord(_ title: String, _ message: String, for id: String) {
+    guard var app = self[id], app.unsaid?.contains(where: { $0.title == title }) != true else { return }
+    app.unsaid = (app.unsaid ?? []) + [.init(title: title, message: message)]
+    save(app)
+  }
 
   /// This phone's name for itself in an app. It's a different one in each, so apps can't compare.
   private func me(_ id: String) -> String {
@@ -697,7 +704,8 @@ import SwiftUI
 
   // MARK: Running
 
-  func open(_ id: String) -> MiniApp? {
+  /// `unseen` is for when it isn't the person who opens it.
+  func open(_ id: String, unseen: Bool = false) -> MiniApp? {
     if let app = running[id] { return app }
     guard var record = self[id], let code = code(id, record.current) else { return nil }
     if record.pot != nil, record.fired != record.color { fire(&record); save(record) }
@@ -723,8 +731,9 @@ import SwiftUI
       return self?.agent()
     })
     running[id] = app
+    if unseen { app.later = { [weak self] in self?.leaveWord($0, $1, for: id) } }
+    else if let words = record.unsaid { record.unsaid = nil; save(record); words.forEach { app.tell($0.title, $0.message) } }
     gather(id)
-    if record.isParted == true { record.isParted = nil; save(record); Self.part(app) }
     return app
   }
 
@@ -767,7 +776,9 @@ import SwiftUI
       closing[id] = board
       board.close { [weak self, weak board] in if self?.closing[id] === board { self?.closing[id] = nil } }
     }
-    running.removeValue(forKey: id)?.close()
+    let app = running.removeValue(forKey: id)
+    app?.later = { [weak self] in self?.leaveWord($0, $1, for: id) }
+    app?.close()
   }
 
   /// Works out every app's line again. "3 of 8 glasses" is wrong the next morning, even if nobody has opened the app.

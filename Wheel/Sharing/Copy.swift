@@ -51,7 +51,7 @@ final class Copy {
       // everyone. Not if it took too long, because then it would again.
       guard app.problem == nil else { return .later }
       guard app.falls == falls, let mine = app.state, mine != since, take(state, heard: heard, since: mine, in: app) else { return .hidden }
-      app.tell("Your last change didn't fit", "Someone else changed something at the same time, and the two don't go together. You see it as they have it now.")
+      app.tell("What you did didn't fit", "Someone else changed something in the meantime, and the two don't go together. You see it as they have it now.")
     }
     isFirst = false
     return .done

@@ -15,6 +15,8 @@ private nonisolated final class Sky: Cloud {
     var isStopped = false
     /// Somebody else is signed in on this phone now.
     var isOther = false
+    /// Something is in the way that there are no words for.
+    var isOdd = false
     /// Things can be read, and nothing can be put there.
     var isFull = false
     /// How many more times somebody else is first.
@@ -28,6 +30,7 @@ private nonisolated final class Sky: Cloud {
     let weather = weather
     if weather.wait > 0 { try await Task.sleep(for: .seconds(.random(in: 0...weather.wait))) }
     if self.weather.isOff { throw CloudTrouble.away("off", 5) }
+    if self.weather.isOdd { throw CloudTrouble.wait(nil, 5) }
     if self.weather.isStopped { throw CancellationError() }
     if self.weather.isOther { throw CloudTrouble.wait("somebody else", 5) }
   }
@@ -348,7 +351,7 @@ struct CloudTests {
     try await until { host.app.names.count == 1 && a.board.isCurrent && host.board.isCurrent }
     let mark = Room.mark(list)
     let bad = [Data("nonsense".utf8), Data(), try Contents(state: "][", code: mark).packed(), try Contents(state: #"{"items":[{"id":"x","name":7}],"count":0,"votes":{},"title":""}"#, code: mark).packed(),
-               try Contents(state: "[]", code: "another").packed(), Data(#"{"format":2,"state":"{}","code":"","heard":{},"isPrivate":false}"#.utf8), Data(repeating: 32, count: Place.Piece.data.limit + 1), try Contents(state: "{}", code: mark, heard: .init(uniqueKeysWithValues: (0..<2_000).map { (String($0), 1) })).packed(), Data(String(repeating: "[", count: 200_000).utf8)]
+               try Contents(state: "[]", code: "another").packed(), Data(#"{"format":2,"state":"{}","code":"","heard":{},"isPrivate":false}"#.utf8), Data(repeating: 32, count: Place.Piece.data.limit + 1), try Contents(state: #"{"items":[],"count":0,"votes":{},"title":"h"}"#, code: mark, heard: .init(uniqueKeysWithValues: (0..<2_000).map { (String($0), 1) })).packed(), Data(String(repeating: "[", count: 200_000).utf8)]
     for (n, bad) in bad.enumerated() {
       try await until { host.app.state == a.app.state && sky.contents(host.place)?.state == a.app.state && a.board.isCurrent && host.board.isCurrent }
       let good = host.app.state
@@ -388,13 +391,21 @@ struct CloudTests {
     try await until { a.board.trouble == Place.newer.message }
     #expect(a.app.code == list)
 
-    // Or it's only the app that is newer, and not how it's kept.
+    a.close()
+  }
+
+  /// Here only the app is newer, and not how it's kept.
+  @Test func aNewerAppSaysSoToo() async throws {
+    let (sky, host, guests) = try await gathering(["a"]), a = guests[0]
+    try await until { a.board.isCurrent }
+    host.close()
+    try await until { host.isClosed }
     var parcel = Parcel(name: "List", symbol: "plus", color: "blue", code: list + "\n// newer")
     parcel.format = Parcel.latest + 1
     sky.force(.app, try host.place.seal(parcel, edition: 10), in: host.place)
     sky.force(.data, try Contents(state: "{}", code: Room.mark(parcel.code)).packed(), in: host.place)
-    try await Task.sleep(for: .milliseconds(200))
-    try await until { a.board.trouble == Place.newer.message }
+    try await until { a.board.trouble != nil }
+    #expect(a.board.trouble == Place.newer.message && a.app.code == list)
     a.close()
   }
 
@@ -409,7 +420,7 @@ struct CloudTests {
     sky.force(.data, try Contents(state: #"{"people":["Ann","Ben"],"items":[{"id":"x","what":"soup","who":"Ben"}]}"#, code: Room.mark(bill)).packed(), in: host.place)
     sky.weather.isOff = false
     try await until { ([host] + guests).allSatisfy { $0.board.isCurrent && $0.app.contents["items"]?.array?.count == 1 && $0.app.contents["people"]?.array?.count == 2 } }
-    #expect(late.app.question?.title == "Your last change didn't fit" && guests[1].app.question == nil && late.app.problem == nil)
+    #expect(late.app.question?.title == "What you did didn't fit" && guests[1].app.question == nil && late.app.problem == nil)
     late.app.press("Soup for Ben")
     try await until { guests[1].app.contents["items"]?.array?.count == 2 }
     ([host] + guests).forEach { $0.close() }
@@ -485,7 +496,51 @@ struct CloudTests {
     a.close(); host.close()
   }
 
+  /// Everything on a phone moves to a new one, with the key. If the old one is opened once more, it follows the new one.
+  @Test func anOldPhoneFollowsTheNewOne() async throws {
+    let (sky, old, guests) = try await gathering(["a"]), a = guests[0]
+    old.app.press("Add")
+    try await until { a.board.isCurrent && old.board.isCurrent && a.app.names.count == 1 }
+    old.kill()
+    let new = Phone("host", old.place, sky, state: old.saved, memory: old.memory)
+    new.change(list + "\n// new")
+    try await until { a.app.code.hasSuffix("new") && new.board.isCurrent }
+    new.app.press("Add")
+    try await until { a.app.names.count == 2 && new.board.isCurrent }
+    new.close()
+    old.open()
+    try await until { old.app.code.hasSuffix("new") && old.board.isCurrent && old.app.state == a.app.state }
+    #expect(sky.parcel(old.place)?.code.hasSuffix("new") == true && old.app.names.count == 2)
+    // It can go on from there.
+    old.change(list + "\n// newer")
+    try await until { a.app.code.hasSuffix("newer") && a.board.isCurrent && old.board.isCurrent }
+    a.close(); old.close()
+  }
+
+  /// Someone fills up the list of phones, so there's no room for the next one.
+  @Test func madeUpPhonesMakeRoom() async throws {
+    let (sky, host, guests) = try await gathering(["a"]), a = guests[0]
+    try await until { a.board.isCurrent && host.board.isCurrent }
+    let names = Dictionary(uniqueKeysWithValues: (0..<Contents.names).map { ("x\($0)", 1) })
+    sky.force(.data, try Contents(state: try #require(host.app.state), code: Room.mark(list), heard: names).packed(), in: host.place)
+    try await Task.sleep(for: .milliseconds(100))
+    host.app.press("Count")
+    try await until { a.app.contents["count"]?.number == 1 && host.board.isCurrent && a.board.isCurrent }
+    #expect(sky.contents(host.place)?.heard["host"] != nil)
+    a.close(); host.close()
+  }
+
   // MARK: Going away
+
+  @Test func aClosedAppDoesNothingByItself() async throws {
+    let app = MiniApp(code: "app({ name: \"C\", icon: { symbol: \"clock\" }, state: { n: 0 }, appear: (s) => { every(0.02, () => { s.n++; }); }, view: (s) => Screen(\"C\", Text(String(s.n))) })", state: nil, tint: .blue)
+    try await until { (app.contents["n"]?.number ?? 0) > 1 }
+    app.close()
+    app.replace(code: app.code + "\n", now: true)
+    let now = app.state
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(app.state == now)
+  }
 
   /// What it was closed with goes out even if the code has changed since.
   @Test func aClosingAppTakesNewCode() async throws {
@@ -589,6 +644,13 @@ struct CloudTests {
     host.board.wake()
     try await until { host.board.trouble == nil && host.board.isCurrent }
 
+    // Without words it doesn't say that everything is up to date either.
+    sky.weather.isOdd = true
+    try await until { !host.board.isCurrent }
+    #expect(host.board.trouble == nil && !host.board.isBehind)
+    sky.weather.isOdd = false
+    try await until { host.board.isCurrent }
+
     // It goes on after iOS has stopped a request.
     sky.weather.isStopped = true
     host.app.press("Count")
@@ -668,7 +730,7 @@ struct CloudTests {
     try await until(within: 12) { sky.parcel(place)?.code == third }
     theirs.wake()
     try await until(within: 12) { sky.contents(place)?.state.contains("\"count\":2") == true }
-    #expect(theirs.boards.isEmpty && theirs[id]?.versions.count == 3)
+    #expect(theirs.boards.isEmpty && theirs[id]?.versions.count == 3 && sky.contents(place)?.code == Room.mark(third))
 
     // Someone who leaves keeps what they have. The others go on.
     let again = try #require(theirs.open(id))
@@ -713,6 +775,32 @@ struct CloudTests {
     try await until { sky.world.withLock { $0.zones.isEmpty } }
   }
 
+  /// The same bill as before, only that it's sent with the app closed. Nobody is looking when it turns out not to fit.
+  @Test func whatDidNotFitIsToldLater() async throws {
+    let sky = Sky(), mine = library(sky), theirs = library(sky)
+    try mine.add(.init(code: bill, note: "", checked: await Checker.check(code: bill, state: nil)), to: "a", request: "a bill")
+    _ = mine.open("a")
+    try await mine.publish("a")
+    let place = try #require(mine["a"]?.place)
+    try await until { mine.boards["a"]?.isCurrent == true }
+    let id = try await theirs.join(welcome(place)), guest = try #require(theirs.open(id))
+    mine.close("a")
+    sky.weather.isOff = true
+    guest.press("Drop Ben")
+    theirs.close(id)
+    try await Task.sleep(for: .milliseconds(200))
+    sky.weather.isOff = false
+    sky.force(.data, try Contents(state: #"{"people":["Ann","Ben"],"items":[{"id":"x","what":"soup","who":"Ben"}]}"#, code: Room.mark(bill)).packed(), in: place)
+    theirs.wake()
+    try await until { theirs[id]?.unsaid?.count == 1 }
+    // Opening it without the person doesn't count as having said so.
+    _ = theirs.open(id, unseen: true)
+    theirs.close(id)
+    let again = try #require(theirs.open(id))
+    #expect(again.question?.title == "What you did didn't fit" && again.contents["items"]?.array?.count == 1 && theirs[id]?.unsaid == nil)
+    theirs.close(id)
+  }
+
   /// Nobody is looking while a closed app sends what's left. That it's over is said when it's next opened.
   @Test func theEndIsToldLater() async throws {
     let sky = Sky(), mine = library(sky), theirs = library(sky)
@@ -728,9 +816,9 @@ struct CloudTests {
     theirs.delete(id)
     try await Task.sleep(for: .milliseconds(50))
     sky.weather.isOff = false
-    id = try await theirs.join(welcome(place))
     theirs.wake()
-    try await Task.sleep(for: .milliseconds(50))
+    id = try await theirs.join(welcome(place))
+    try await Task.sleep(for: .seconds(2.2))
     #expect(sky.world.withLock { $0.left.isEmpty })
 
     let guest = try #require(theirs.open(id))
@@ -742,9 +830,9 @@ struct CloudTests {
     try await mine.stop("a")
     theirs.wake()
     try await until(within: 12) { theirs[id]?.place == nil }
-    #expect(theirs[id]?.isParted == true)
+    #expect(theirs[id]?.unsaid?.count == 1)
     let again = try #require(theirs.open(id))
-    #expect(again.question?.title == "This isn't shared any more" && again.contents["count"]?.number == 1 && theirs[id]?.isParted == nil)
+    #expect(again.question?.title == "This isn't shared any more" && again.contents["count"]?.number == 1 && theirs[id]?.unsaid == nil)
     mine.close("a"); theirs.close(id)
   }
 
