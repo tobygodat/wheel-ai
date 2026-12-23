@@ -10,6 +10,9 @@ nonisolated struct Place: Codable, Hashable, Sendable {
   var owner: String?
   /// The other half of the key. Only the phone that shares the app has it.
   var key: Data?
+  /// Who was signed in to iCloud when this phone got it, by iCloud's own name for them. It's nowhere to be found for anyone
+  /// else, and that doesn't mean it's gone.
+  var account: String?
 
   /// True on the phone that shares the app, the only one that changes its code.
   var isHost: Bool { key != nil }
@@ -24,19 +27,30 @@ nonisolated struct Place: Codable, Hashable, Sendable {
 
   // MARK: The app
 
+  /// How big either piece can be. The size is looked at before anything else is, because everyone who's invited can put
+  /// things there.
+  static let limit = 5_000_000
+  /// What this wheel.ai writes and can read. The phone that shares an app decides on it for everyone: the others have to
+  /// write what they read in `Sealed`, or say that they're too old. Anything in `Contents` that a phone doesn't know is lost
+  /// when it writes, so a new field there needs a new format too.
+  static let format = 1.0
+  static let newer = Problem(message: "This app comes from a newer wheel.ai. Update yours to go on together.")
+
   /// The app as it's kept there. `edition` goes up with each one, so an old one can't be put back.
-  private struct Sealed: Codable { var edition: Int, parcel: Data, signature: Data }
-  private static func words(_ edition: Int, _ parcel: Data) -> Data { Data("wheel.ai app \(edition)\n".utf8) + parcel }
+  private struct Sealed: Codable { var format = Place.format, edition: Int, parcel: Data, signature: Data }
+  private static func words(_ edition: Int, _ parcel: Data) -> Data { Data("wheel.ai app \(Int(format)) \(edition)\n".utf8) + parcel }
 
   func seal(_ parcel: Parcel, edition: Int) throws -> Data {
     guard let key else { throw Problem(message: "Only the phone that shares an app can change it.") }
     let parcel = try JSONEncoder().encode(parcel)
+    guard parcel.count <= Self.limit / 2 else { throw Problem(message: "This app is too big to share through iCloud.") }
     return try JSONEncoder().encode(Sealed(edition: edition, parcel: parcel, signature: Curve25519.Signing.PrivateKey(rawRepresentation: key).signature(for: Self.words(edition, parcel))))
   }
 
   /// Reads an app that was kept there. Throws unless it comes from the phone that shares it.
   func open(_ data: Data) throws -> (parcel: Parcel, edition: Int) {
-    guard let sealed = try? JSONDecoder().decode(Sealed.self, from: data), let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes),
+    if data.count <= Self.limit, let format = Format(data), format.format > Self.format { throw Self.newer }
+    guard data.count <= Self.limit, let sealed = try? JSONDecoder().decode(Sealed.self, from: data), let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes),
           key.isValidSignature(sealed.signature, for: Self.words(sealed.edition, sealed.parcel)) else {
       throw Problem(message: "This app was changed by someone who doesn't share it. Ask whoever does to open it, and try again.")
     }
@@ -49,9 +63,16 @@ nonisolated struct Place: Codable, Hashable, Sendable {
   }
 }
 
+/// Only the format of something that came from elsewhere. That way nothing else in it is looked at before it's known to be
+/// something this wheel.ai can read.
+nonisolated struct Format: Decodable {
+  var format: Double
+  init?(_ data: Data) { do { self = try JSONDecoder().decode(Format.self, from: data) } catch { return nil } }
+}
+
 /// What's in an app that's shared through iCloud, as it's kept there. Everyone who's invited writes this.
 nonisolated struct Contents: Codable, Equatable, Sendable {
-  var format = 1
+  var format = Place.format
   var state: String
   /// A mark of the code it goes with.
   var code: String
@@ -60,20 +81,17 @@ nonisolated struct Contents: Codable, Equatable, Sendable {
   /// True if some of it came from a service that somebody's agent isn't allowed to look at.
   var isPrivate = false
 
-  static let limit = 20_000_000
-
   init(state: String, code: String, heard: [String: Int] = [:], isPrivate: Bool = false) { (self.state, self.code, self.heard, self.isPrivate) = (state, code, heard, isPrivate) }
 
   init(_ data: Data) throws {
-    let read = JSONDecoder(), format = (try? read.decode(JSON.self, from: data))?["format"]?.number
-    if let format, format > 1 { throw Problem(message: "Someone here has a newer wheel.ai. Update yours to go on together.") }
-    guard data.count <= Self.limit, let contents = try? read.decode(Contents.self, from: data) else { throw Problem(message: "What's in this app can't be read.") }
+    if data.count <= Place.limit, let format = Format(data), format.format > Place.format { throw Place.newer }
+    guard data.count <= Place.limit, let contents = try? JSONDecoder().decode(Contents.self, from: data) else { throw Problem(message: "What's in this app can't be read. The phone that shares it can put that right.") }
     self = contents
   }
 
   func packed() throws -> Data {
     let data = try JSONEncoder().encode(self)
-    guard data.count <= Self.limit else { throw Problem(message: "There's too much in this app to share it through iCloud.") }
+    guard data.count <= Place.limit else { throw Problem(message: "There's too much in this app to share it through iCloud.") }
     return data
   }
 }

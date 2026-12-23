@@ -21,6 +21,8 @@ import Foundation
     var tags: [Place.Piece: Stamp]?, token: Data?
     /// For the phone that shares it: a mark of the code that's there. For the others too: how many editions of it there were.
     var told: String?, edition: Int?
+    /// What it says there about whether it's private.
+    var isPrivate: Bool?
   }
 
   /// What a room needs from the library.

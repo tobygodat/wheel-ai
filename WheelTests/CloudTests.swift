@@ -11,21 +11,28 @@ private nonisolated final class Sky: Cloud {
     var isOff = false, late = 0.0, lost = 0.0, wait = 0.0
     /// The connection goes as soon as something has got there, and before anyone hears that it did.
     var isCut = false
+    /// iOS stops every request.
+    var isStopped = false
+    /// Somebody else is signed in on this phone now.
+    var isOther = false
   }
-  struct World { var zones: [String: Zone] = [:], weather = Weather(), puts = 0, members: Set<String> = [], left: [String] = [] }
+  struct World { var zones: [String: Zone] = [:], weather = Weather(), puts = 0, looks = 0, members: Set<String> = [], left: [String] = [] }
   let world = Mutex(World())
   var weather: Weather { get { world.withLock { $0.weather } } set { world.withLock { $0.weather = newValue } } }
 
   private func travel() async throws {
     let weather = weather
     if weather.wait > 0 { try await Task.sleep(for: .seconds(.random(in: 0...weather.wait))) }
-    if self.weather.isOff { throw CloudTrouble.wait("off", 0.2) }
+    if self.weather.isOff { throw CloudTrouble.away("off", 5) }
+    if self.weather.isStopped { throw CancellationError() }
+    if self.weather.isOther { throw CloudTrouble.wait("somebody else", 5) }
   }
 
-  func check() async throws { if weather.isOff { throw CloudTrouble.wait("off", 0.2) } }
+  func account() async throws -> String { if weather.isOff { throw CloudTrouble.away("off", 5) }; return "someone" }
   func make(_ place: Place, title: String, picture: Data?) async throws { try await travel(); world.withLock { $0.zones[place.zone] = Zone() } }
 
   func news(in place: Place, since token: Data?) async throws -> News {
+    world.withLock { $0.looks += 1 }
     try await travel()
     return try world.withLock { world in
       guard let zone = world.zones[place.zone] else { throw CloudTrouble.gone }
@@ -110,9 +117,10 @@ private extension MiniApp {
   let me: String, place: Place, sky: Sky
   private(set) var app: MiniApp!, board: Board!
   var memory: Room.Memory, saved: String?, isPrivate = false, isOver = false, updates: [String] = []
-  private var code: String, closing: Board?
+  private var code: String, closing: Board?, pace: Double
 
-  init(_ me: String, _ place: Place, _ sky: Sky, code: String = list, state: String? = nil, memory: Room.Memory = .init()) {
+  init(_ me: String, _ place: Place, _ sky: Sky, code: String = list, state: String? = nil, memory: Room.Memory = .init(), pace: Double = 0.02) {
+    self.pace = pace
     (self.me, self.place, self.sky, self.code, saved, self.memory) = (me, place, sky, code, state, memory)
     open()
   }
@@ -123,10 +131,11 @@ private extension MiniApp {
     app = MiniApp(code: code, state: saved, tint: .blue, me: me, save: { [weak self] state, _ in if let state { self?.saved = state } })
     board = Board(place, app: app, desk: .init(memory: memory, keep: { [weak self] in self?.memory = $0 }, parcel: { [weak self] in self.map { Parcel(name: "List", symbol: "plus", color: "blue", code: $0.app.code) } },
       update: { [weak self] in self?.updates.append($0.code); self?.change($0.code) }, over: { [weak self] in self?.isOver = true },
-      isPrivate: { [weak self] in self?.isPrivate == true }, makePrivate: { [weak self] in self?.isPrivate = true }), cloud: sky, pace: 0.02)
+      isPrivate: { [weak self] in self?.isPrivate == true }, makePrivate: { [weak self] in self?.isPrivate = true }), cloud: sky, pace: pace)
   }
   func change(_ code: String) { self.code = code; app.replace(code: code, now: true) }
-  func close() { board.close(); closing = board; app.close() }
+  func close() { isClosed = false; board.close { [weak self] in self?.isClosed = true }; closing = board; app.close() }
+  private(set) var isClosed = false
   /// As if iOS had ended wheel.ai there and then.
   func kill() { board.drop(); app.close() }
 }
@@ -320,34 +329,126 @@ struct CloudTests {
     #expect(throws: (any Error).self) { try a.place.seal(parcel, edition: 1) }
   }
 
+  /// Nobody takes it, and the phone that shares the app puts its own over it.
   @Test func nonsenseIsNotTaken() async throws {
     let (sky, host, guests) = try await gathering(["a"]), a = guests[0]
     a.app.press("Add")
     try await until { host.app.names.count == 1 && a.board.isCurrent && host.board.isCurrent }
-    let good = host.app.state
-    for bad in [Data("nonsense".utf8), Data(), try Contents(state: "][", code: Room.mark(list)).packed(), try Contents(state: #"{"items":[{"id":"x","name":7}],"count":0,"votes":{},"title":""}"#, code: Room.mark(list)).packed(),
-                Data(#"{"format":2,"state":"{}","code":"","heard":{},"isPrivate":false}"#.utf8)] {
+    let mark = Room.mark(list)
+    let bad = [Data("nonsense".utf8), Data(), try Contents(state: "][", code: mark).packed(), try Contents(state: #"{"items":[{"id":"x","name":7}],"count":0,"votes":{},"title":""}"#, code: mark).packed(),
+               try Contents(state: "[]", code: "another").packed(), Data(#"{"format":2,"state":"{}","code":"","heard":{},"isPrivate":false}"#.utf8), Data(repeating: 32, count: Place.limit + 1), Data(String(repeating: "[", count: 200_000).utf8)]
+    for (n, bad) in bad.enumerated() {
+      try await until { host.app.state == a.app.state && sky.contents(host.place)?.state == a.app.state && a.board.isCurrent && host.board.isCurrent }
+      let good = host.app.state
+      // Whether it's there to see it or not.
+      if n % 2 == 1 {
+        host.close()
+        try await until { host.isClosed }
+      }
       sky.force(.data, bad, in: host.place)
-      try await Task.sleep(for: .milliseconds(120))
-      #expect(host.app.problem == nil && a.app.problem == nil && host.app.state == good && a.app.state == good)
+      try await Task.sleep(for: .milliseconds(60))
+      if n % 2 == 1 {
+        #expect(a.app.state == good && a.board.trouble != nil && !a.board.isCurrent, "\(n)")
+        host.open()
+      }
+      try await until { sky.contents(host.place)?.state == good && a.board.isCurrent && host.board.isCurrent }
+      #expect(host.app.problem == nil && a.app.problem == nil && host.app.state == good && a.app.state == good, "\(n)")
+      a.app.press("Vote")
     }
-    #expect(a.board.trouble != nil && !a.board.isCurrent)
 
-    // If someone takes it all away, it comes back from those who have it.
-    sky.force(.data, nil, in: host.place); sky.force(.app, nil, in: host.place)
-    try await until { sky.contents(host.place)?.state == good && sky.parcel(host.place)?.code == list }
-    try await until { a.board.isCurrent && host.board.isCurrent }
+    // The same for the app, whoever takes it away.
+    for bad in [nil, Data(), Data("x".utf8)] {
+      sky.force(.app, bad, in: host.place)
+      if bad == nil { sky.force(.data, nil, in: host.place) }
+      try await until { sky.contents(host.place)?.state == host.app.state && sky.parcel(host.place)?.code == list && a.board.isCurrent && host.board.isCurrent }
+    }
     a.app.press("Count")
     try await until { host.app.contents["count"]?.number == 1 }
+    #expect(a.updates.isEmpty)
     a.close(); host.close()
   }
 
+  @Test func somethingNewerSaysSo() async throws {
+    let (sky, host, guests) = try await gathering(["a"]), a = guests[0]
+    try await until { a.board.isCurrent }
+    host.close()
+    sky.force(.app, Data(#"{"format":2,"edition":9,"parcel":"","signature":"","more":[]}"#.utf8), in: host.place)
+    try await until { a.board.trouble == Place.newer.message }
+    #expect(a.app.code == list)
+    a.close()
+  }
+
+  /// Looking at how big it is comes first. This would take many seconds and a few gigabytes otherwise.
+  @Test func somethingHugeTakesNoTime() {
+    let start = ContinuousClock.now, huge = Data(("{\"state\":[" + String(repeating: "[1,2],", count: 5_000_000) + "0]}").utf8)
+    let made = ContinuousClock.now - start, place = Place.new()
+    #expect(throws: (any Error).self) { try Contents(huge) }
+    #expect(throws: (any Error).self) { try place.open(huge) }
+    #expect(ContinuousClock.now - start - made < .seconds(0.2))
+  }
+
+  // MARK: Going away
+
+  /// Someone else was first just as it closes, so once isn't enough.
+  @Test func closingGoesOnUntilItIsThere() async throws {
+    let (sky, host, guests) = try await gathering(["a"]), a = guests[0]
+    try await until { a.board.isCurrent && host.board.isCurrent }
+    host.close()
+    try await until { host.isClosed }
+    for n in 1...5 {
+      a.app.press("Add")
+      sky.force(.data, try Contents(state: #"{"items":[],"count":\#(n),"votes":{},"title":"x"}"#, code: Room.mark(list)).packed(), in: host.place)
+      a.close()
+      try await until { a.isClosed }
+      #expect(sky.contents(host.place)?.state.contains("\"count\":\(n)") == true && sky.contents(host.place)?.state.contains(a.app.names.last ?? "?") == true)
+      a.open()
+      try await until { a.board.isCurrent }
+    }
+    // With no connection it gives up at once, and keeps it.
+    sky.weather.isOff = true
+    a.app.press("Name")
+    a.close()
+    try await until { a.isClosed }
+    let title = a.app.contents["title"]?.string ?? "?"
+    #expect(sky.contents(host.place)?.state.contains(title) == false)
+    sky.weather.isOff = false
+    a.open()
+    try await until { sky.contents(host.place)?.state.contains(title) == true }
+    a.kill()
+  }
+
+  /// A clock on the screen draws all the time, and has nothing to send.
+  @Test func anAppThatOnlyDrawsDoesNotAskMore() async throws {
+    let sky = Sky(), place = Place.new()
+    try await sky.make(place, title: "", picture: nil)
+    let clock = "app({ name: \"C\", icon: { symbol: \"clock\" }, state: { n: 0 }, ui: { t: 0 }, appear: (s, ui) => { every(0.05, () => { ui.t++; }); }, view: (s, ui) => Screen(\"C\", Text(String(ui.t))) })"
+    let host = Phone("host", place, sky, code: clock, pace: 1)
+    try await until { host.board.isCurrent }
+    let looks = sky.world.withLock { $0.looks }
+    try await Task.sleep(for: .seconds(1.5))
+    #expect(sky.world.withLock { $0.looks } <= looks + 1)
+    host.kill()
+  }
+
   @Test func whatIsPrivateIsPrivateOnEveryPhone() async throws {
-    let (_, host, guests) = try await gathering(["a", "b"]), a = guests[0], b = guests[1]
+    let (sky, host, guests) = try await gathering(["a", "b"]), a = guests[0], b = guests[1]
     a.isPrivate = true
     a.app.press("Add")
-    try await until { host.isPrivate && b.isPrivate }
+    try await until { host.isPrivate && b.isPrivate && sky.contents(host.place)?.isPrivate == true }
     [host, a, b].forEach { $0.close() }
+  }
+
+  /// Nobody has to change anything for that.
+  @Test func whatTurnsPrivateLaterIsMarkedToo() async throws {
+    let (sky, host, guests) = try await gathering(["a"]), a = guests[0]
+    try await until { a.board.isCurrent && host.board.isCurrent }
+    #expect(sky.contents(host.place)?.isPrivate == false)
+    host.isPrivate = true
+    try await until { a.isPrivate && sky.contents(host.place)?.isPrivate == true && a.board.isCurrent && host.board.isCurrent }
+    let puts = sky.puts
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(sky.puts == puts)
+    a.close(); host.close()
   }
 
   @Test func everyoneHearsWhenItIsOver() async throws {
@@ -365,10 +466,27 @@ struct CloudTests {
     sky.weather.isOff = true
     host.app.press("Count")
     #expect(!host.board.isCurrent)
-    try await until { host.board.trouble == "off" }
+    try await until { host.board.trouble?.hasPrefix("off ") == true }
     sky.weather.isOff = false
     host.board.wake()
     try await until { host.board.trouble == nil && host.board.isCurrent }
+
+    // It goes on after iOS has stopped a request.
+    sky.weather.isStopped = true
+    host.app.press("Count")
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(!host.board.isCurrent && host.board.trouble == nil)
+    sky.weather.isStopped = false
+    try await until { host.board.isCurrent }
+
+    // With somebody else signed in it can't be found. That's not the end of it.
+    sky.weather.isOther = true
+    host.app.press("Count")
+    try await until { host.board.trouble == "somebody else" }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!host.isOver)
+    sky.weather.isOther = false
+    try await until { host.board.isCurrent && sky.contents(host.place)?.state == host.app.state }
     host.close()
   }
 
@@ -412,9 +530,24 @@ struct CloudTests {
     theirs.close(id); mine.close("a")
     #expect(mine.boards.isEmpty && theirs.boards.isEmpty)
 
+    // What was done without a connection goes out once wheel.ai is in front again, with the app closed.
+    let away = try #require(theirs.open(id))
+    try await until(within: 12) { theirs.boards[id]?.isCurrent == true }
+    sky.weather.isOff = true
+    away.press("Count")
+    theirs.close(id)
+    try await Task.sleep(for: .milliseconds(100))
+    theirs.wake()
+    sky.weather.isOff = false
+    #expect(sky.contents(place)?.state.contains("\"count\":1") == true)
+    try await Task.sleep(for: .milliseconds(300))
+    theirs.wake()
+    try await until(within: 12) { sky.contents(place)?.state.contains("\"count\":2") == true }
+    #expect(theirs.boards.isEmpty)
+
     // Someone who leaves keeps what they have. The others go on.
     let again = try #require(theirs.open(id))
-    #expect(again.isShared && again.contents["count"]?.number == 1)
+    #expect(again.isShared && again.contents["count"]?.number == 2)
     try await theirs.stop(id)
     #expect(theirs[id]?.place == nil && theirs[id]?.isGuest == false && !again.isShared && again.names.count == 1 && theirs.boards.isEmpty)
     #expect(sky.world.withLock { $0.left == [place.zone] && $0.zones[place.zone] != nil })
@@ -424,7 +557,10 @@ struct CloudTests {
     sky.weather.isOff = true
     await #expect(throws: (any Error).self) { try await mine.stop("a") }
     #expect(mine["a"]?.place != nil && last.isShared && mine.boards["a"] != nil)
-    sky.weather.isOff = false
+    sky.weather = .init(isOther: true)
+    await #expect(throws: (any Error).self) { try await mine.stop("a") }
+    #expect(mine["a"]?.place != nil && sky.world.withLock { $0.zones[place.zone] != nil })
+    sky.weather = .init()
     try await mine.stop("a")
     #expect(mine["a"]?.place == nil && !last.isShared && sky.world.withLock { $0.zones.isEmpty })
     mine.close("a"); theirs.close(id)

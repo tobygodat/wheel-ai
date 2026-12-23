@@ -21,8 +21,7 @@ nonisolated struct Parcel: Codable, Equatable, Sendable {
   /// Reads one from somewhere else, where anyone could have written it.
   init(_ data: Data) throws {
     guard data.count <= Self.limit else { throw Problem(message: "That app is too big to open.") }
-    let format = (try? JSONDecoder().decode(JSON.self, from: data))?["format"]?.number
-    if let format, format > Double(Self.latest) { throw Problem(message: "That app comes from a newer wheel.ai. Update yours to open it.") }
+    if let format = Format(data), format.format > Double(Self.latest) { throw Problem(message: "That app comes from a newer wheel.ai. Update yours to open it.") }
     guard let read = try? JSONDecoder().decode(Parcel.self, from: data), read.code.contains("app(") else { throw Problem(message: "There's no app in that file.") }
     self = read.clean
   }

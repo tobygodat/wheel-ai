@@ -489,8 +489,9 @@ import SwiftUI
   /// Gives an app a place in this person's iCloud, where the ones they invite can get at it. Nobody can until then.
   func publish(_ id: String) async throws {
     guard let app = self[id], !app.isTogether, canShare(id) else { return }
-    try await cloud.check()
-    let place = Place.new()
+    var new = Place.new()
+    new.account = try await cloud.account()
+    let place = new
     // If this is cut short, there may be an empty place left.
     do { try await cloud.make(place, title: app.name, picture: MiniAppEntity.png(app)) } catch { leave(place); throw error }
     guard var app = self[id], !app.isTogether, canShare(id) else { return leave(place) }
@@ -518,7 +519,19 @@ import SwiftUI
   func wake() {
     boards.values.forEach { $0.wake() }
     if !leaving.isEmpty { Task { await settle() } }
+    // What was done in one of these without a connection. Opening it out of sight for a moment sends that.
+    for app in apps where app.place != nil && running[app.id] == nil && closing[app.id] == nil && isBehind(app) {
+      _ = open(app.id)
+      close(app.id)
+    }
   }
+
+  private func isBehind(_ app: AppRecord) -> Bool {
+    guard let place = app.place, let code = code(app.id, app.current), let memory = memory(app.id) else { return false }
+    return Board.isBehind(memory, state: state(app.id), code: Room.mark(code), isHost: place.isHost, isPrivate: isPrivate(app.id))
+  }
+
+  private func memory(_ id: String) -> Room.Memory? { try? JSONDecoder().decode(Room.Memory.self, from: Data(contentsOf: folder(id).appending(path: "shared.json"))) }
 
   func settle() async {
     for place in leaving where (try? await cloud.leave(place)) != nil { leaving.removeAll { $0 == place } }
@@ -529,14 +542,14 @@ import SwiftUI
     var place = welcome.place
     place.key = nil
     if let mine = apps.first(where: { $0.place?.zone == place.zone }) { return mine.id }
-    try await cloud.check()
+    place.account = try await cloud.account()
     try await cloud.accept(welcome)
     let news = try await cloud.news(in: place, since: nil)
     guard let app = news.found[.app], let data = news.found[.data] else { throw Problem(message: "It isn't there yet. Whoever shares it has to open it once. Then try again.") }
     let (parcel, edition) = try place.open(app.content), contents = try Contents(data.content), code = Room.mark(parcel.code)
     guard !Source(parcel.code).isWeb else { throw Problem(message: "That app can't be used together.") }
     guard contents.code == code else { throw Problem(message: "It's being changed right now. Try again in a moment.") }
-    let memory = Room.Memory(shared: contents.state, code: code, heard: contents.heard, tags: news.found.mapValues(\.tag), token: news.token, edition: edition)
+    let memory = Room.Memory(shared: contents.state, code: code, heard: contents.heard, tags: news.found.mapValues(\.tag), token: news.token, edition: edition, isPrivate: contents.isPrivate)
     return try await install(parcel, state: contents.state, place: place, memory: memory, isPrivate: contents.isPrivate)
   }
 
@@ -560,8 +573,7 @@ import SwiftUI
     guard rooms[id] == nil, boards[id] == nil, let app = running[id], let record = self[id], record.isTogether else { return }
     // It was opened again before the last of it was sent. That's still in its memory.
     closing.removeValue(forKey: id)?.drop()
-    let memory = try? JSONDecoder().decode(Room.Memory.self, from: Data(contentsOf: folder(id).appending(path: "shared.json")))
-    let desk = Room.Desk(memory: memory ?? .init(), keep: { [weak self] in self?.remember($0, for: id) }, parcel: { [weak self, weak app] in
+    let desk = Room.Desk(memory: memory(id) ?? .init(), keep: { [weak self] in self?.remember($0, for: id) }, parcel: { [weak self, weak app] in
       var parcel = self?.parcel(id)
       // The code on screen, which is the one the data goes with.
       if let app { parcel?.code = app.code }
@@ -734,7 +746,8 @@ import SwiftUI
     for app in apps { for permission in app.allowed where permission == connector || permission.hasPrefix(connector + "/") { revoke(permission, from: app.id) } }
   }
 
-  /// Closing drops the app's temporary `ui`, timers and engine, like quitting any other app.
+  /// Closing drops the app's temporary `ui`, timers and engine, like quitting any other app. One that's shared through
+  /// iCloud stays around, out of sight, until what was last done in it is there.
   func close(_ id: String) {
     rooms.removeValue(forKey: id)?.close()
     if let board = boards.removeValue(forKey: id) {

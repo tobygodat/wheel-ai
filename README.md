@@ -32,7 +32,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
 | `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
 | `Wheel/Library` | Stores each app's code versions separately from its data, and lets one app read another's |
-| `Wheel/Sharing` | Sends an app to another phone, and keeps the phones that use one together in step |
+| `Wheel/Sharing` | Sends an app to another phone, and keeps the phones that use one together in step, nearby or through iCloud |
 | `Wheel/Reminders` | Sends the notifications apps ask for, on time and with the apps closed |
 | `Wheel/HomeScreen` | Lets Shortcuts open an app directly, which is how icons work |
 
@@ -131,15 +131,27 @@ While it makes the new app, the agent doesn't see what's in the others. It gets 
 
 ![The Share page of a trivia scoreboard, and the same app arriving on another phone with a button to add it](assets/sending.png)
 
-**Use it together** shows a code. Someone else points their camera at it, and then both phones have the same app with the same data: a bill to split, a scoreboard, a shopping list. What one person does shows up for the others straight away. Nothing goes through a server. The phones find each other over Wi-Fi, or directly when there is none, and only a phone that has seen the code can connect.
+**Use it together** gives several people the same app with the same data: a bill to split, a scoreboard, a shopping list. What one person does shows up for the others. There are two ways to do it.
+
+**With people near you** shows a code. Someone else points their camera at it. Nothing goes through a server: the phones find each other over Wi-Fi, or directly when there is none, and only a phone that has seen the code can connect. The phone that shares it has to have the app open. Until then the others can carry on, and what they did is put together the next time.
 
 ![An invitation to use a voting app together, one person's votes, another's on a second phone, and the winner drawn from a tie](assets/together.png)
 
-- The phone that shares it has to have the app open. Until then the others can carry on, and what they did is put together the next time.
-- If two people change different things at once, both count. If they change the same thing, only one of the two does: the one that reaches the sharing phone last.
-- Only the phone that shares it can have the app changed. The others get the new version by themselves, and it has to ask them for its permissions again.
+**With people anywhere** keeps the app in your iCloud and lets you invite people from Messages, Mail or a link. They need wheel.ai and an iCloud account. Nobody has to have it open for the others. What someone does without a connection goes through the next time they open wheel.ai with one.
+
+![The people a packing list is shared with, an invitation to it on another phone, and the same list there](assets/anywhere.png)
+
+- Only people you invite can open it. The link alone isn't enough for anyone else. Everyone in it can see who else is.
+- You can remove someone. They keep a copy with what was in it, and get nothing new. Stop Sharing deletes it from iCloud, and everyone keeps a copy.
+- Everyone you invite can change what's in the app, so only invite people you know. If one of them breaks it, your phone puts back what it has the next time you open it.
+- It counts towards your iCloud storage. There is no wheel.ai server.
+
+Either way:
+
+- If two people change different things at once, both count. If they change the same thing, only one of the two does: the one that gets through last.
+- Only the phone that shares it can have the app changed. The others get the new version by themselves, and it has to ask them for its permissions again. Through iCloud the code is signed on that phone, so nobody else who was invited can pass theirs off as the app.
 - If the app has read from a service your agent isn't allowed to look at, the others' agents don't see its data either.
-- Stop at any time. Everyone keeps the app with what's in it. Someone who didn't have it open at that moment isn't told, and can choose Leave and Keep a Copy under Share.
+- Stop at any time. Everyone keeps the app with what's in it. Nearby, someone who didn't have it open at that moment isn't told, and can choose Leave and Keep a Copy under Share.
 
 ## Build
 
@@ -153,6 +165,8 @@ Needs Xcode 26.6 or later. Runs on iOS 26 and up. Run the tests with Command-U. 
 
 To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator builds without a team, and iOS 26 hides shortcuts from apps like that.
 
+To build it for a phone with your own Apple team, change the team, the bundle ID and the iCloud container in `project.yml`, and the container again in `Cloud.swift`. CloudKit makes the one record type it needs, `Piece` with a file in `content`, the first time you share something. Deploy that to production before you put it on TestFlight.
+
 ## Limits
 
 - Claude needs an API key. Anthropic doesn't let other apps sign in with a Claude subscription. Max, Ultra and Team plans include monthly API credits that work with a key from the linked Console organization.
@@ -163,7 +177,7 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - Apps don't run in the background, so nothing updates until you open one.
 - Apps can't use photos, the camera or location yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen. It starts again when you come back, even if wheel.ai quit in between. If wheel.ai quits three times while making the same app, it stops and asks you.
-- Using an app together only works between phones that are near each other or on the same Wi-Fi.
+- An app shared through iCloud looks for changes while it's open. It doesn't tell you about them while it's closed.
 - An app you brought in can't be used together. Its page keeps its own copy of what's saved, so two phones would undo each other's changes.
 - An app you brought in can take a photo through a file button, but can't use the camera or microphone live, or send pictures to the agent. Next.js and other projects that need a server don't work.
 - Games have no parts to arrange, so they get Icons and Pottery. A page counts as one part.

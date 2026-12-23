@@ -9,6 +9,8 @@ struct Anywhere: View {
   @Environment(Library.self) private var library
   @Environment(\.scenePhase) private var phase
   @State private var people: [Person]?
+  /// The invitation as iCloud has it. The system's screen wants that once there are others.
+  @State private var share: CKShare?
   @State private var leaving: Task<Void, Never>?
   @State private var removing: Person?
   @State private var problem: String?
@@ -22,7 +24,7 @@ struct Anywhere: View {
           Text("Shared through iCloud").font(.title3.weight(.semibold)).padding(.top, 18)
           Text(place.isHost ? "Only people you invite can open it. Everyone sees the same thing and can change it, wherever they are." : "Everyone sees the same thing and can change it, wherever they are.")
             .foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 6)
-          Label(board?.isCurrent == true ? "Everything is up to date" : "Some of this hasn't gone through yet", systemImage: "circle.fill")
+          Label(board?.isCurrent == true ? "Everything is up to date" : board?.isBehind == true ? "Some of this hasn't gone through yet" : "Looking for changes", systemImage: "circle.fill")
             .labelStyle(Together.Dot(color: board?.isCurrent == true ? .green : Color(uiColor: .tertiaryLabel))).font(.subheadline).padding(.top, 16)
           if let words = problem ?? board?.trouble { Text(words).font(.subheadline).foregroundStyle(.red).multilineTextAlignment(.center).padding(.top, 10) }
         }.frame(maxWidth: .infinity)
@@ -30,7 +32,7 @@ struct Anywhere: View {
       Section {
         if let people { ForEach(people) { row($0) } } else { HStack { Text("People").foregroundStyle(.secondary); Spacer(); ProgressView() } }
         if place.isHost {
-          ShareLink(item: Invitation(place: place, name: app.name), preview: SharePreview(app.name, image: Portrait(id: app.id))) { Label("Invite People", systemImage: "person.badge.plus") }
+          ShareLink(item: Invitation(place: place, name: app.name, picture: MiniAppEntity.png(app), share: people?.contains { !$0.isHost } == true ? share : nil), preview: SharePreview(app.name, image: Portrait(id: app.id))) { Label("Invite People", systemImage: "person.badge.plus") }
             .disabled(board?.isReady != true || leaving != nil)
         }
       } footer: { if place.isHost { Text("They need wheel.ai to open it, and can see who else is here.") } }
@@ -38,7 +40,7 @@ struct Anywhere: View {
         Button(role: place.isHost ? .destructive : nil, action: leave) {
           HStack { Text(place.isHost ? "Stop Sharing" : "Leave and Keep a Copy"); if leaving != nil { Spacer(); ProgressView() } }
         }.disabled(leaving != nil)
-      } footer: { Text(place.isHost ? "It's deleted from iCloud. Everyone keeps the app, with what's in it now." : "Then it's yours alone, and you can have your agent change it.") }
+      } footer: { Text(place.isHost ? "It's deleted from iCloud. Everyone keeps a copy of the app." : "Then it's yours alone, and you can have your agent change it.") }
     }
     .animation(.smooth, value: people).animation(.smooth, value: board?.isCurrent)
     .navigationTitle(app.name).navigationBarTitleDisplayMode(.inline)
@@ -47,7 +49,7 @@ struct Anywhere: View {
     .task(id: phase) { while !Task.isCancelled { await look(); try? await Task.sleep(for: .seconds(5)) } }
     .confirmationDialog("Remove \(removing?.name ?? "this person")?", isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } }, titleVisibility: .visible, presenting: removing) { person in
       Button("Remove", role: .destructive) { remove(person) }
-    } message: { _ in Text("They keep a copy with what's in it now. They don't get anything new.") }
+    } message: { _ in Text("They keep a copy with what they have now. They don't get anything new.") }
   }
 
   private func row(_ person: Person) -> some View {
@@ -60,8 +62,10 @@ struct Anywhere: View {
   }
 
   private func look() async {
+    guard leaving == nil else { return }
     // Not knowing who's here for a moment isn't worth any words. The app says so itself if it isn't getting through.
-    if leaving == nil, let new = try? await library.cloud.people(in: place) { people = new.sorted { ($0.isHost ? 0 : 1, $0.name ?? "") < ($1.isHost ? 0 : 1, $1.name ?? "") } }
+    if let new = try? await library.cloud.people(in: place) { people = new.sorted { ($0.isHost ? 0 : 1, $0.name ?? "") < ($1.isHost ? 0 : 1, $1.name ?? "") } }
+    if place.isHost, people?.contains(where: { !$0.isHost }) == true { share = try? await (library.cloud as? ICloud)?.share(place) }
   }
 
   private func remove(_ person: Person) {
@@ -83,9 +87,14 @@ struct Anywhere: View {
 
 /// The invitation, for the system's own screen. That adds whoever it's sent to.
 nonisolated struct Invitation: Transferable {
-  let place: Place, name: String
+  let place: Place, name: String, picture: Data?
+  /// Set once somebody was invited. Then the system's screen is about who is in it, and lets more people in.
+  var share: CKShare?
   static var transferRepresentation: some TransferRepresentation {
-    CKShareTransferRepresentation { item in .prepareShare(container: ICloud.container, allowedSharingOptions: ICloud.options) { try await ICloud().share(item.place) } }
+    CKShareTransferRepresentation { item in
+      if let share = item.share { return .existing(share, container: ICloud.container, allowedSharingOptions: ICloud.options) }
+      return .prepareShare(container: ICloud.container, allowedSharingOptions: ICloud.options) { try await ICloud().share(item.place, title: item.name, picture: item.picture) }
+    }
   }
 }
 
@@ -102,7 +111,7 @@ struct WelcomeSheet: View {
     NavigationStack {
       VStack(spacing: 0) {
         Group {
-          if let picture = welcome.picture.flatMap(UIImage.init) { Image(uiImage: picture).resizable().scaledToFill().frame(width: 84, height: 84).clipShape(.rect(cornerRadius: 19, style: .continuous)) }
+          if let picture = welcome.picture.flatMap(Self.small) { Image(uiImage: picture).resizable().scaledToFill().frame(width: 84, height: 84).clipShape(.rect(cornerRadius: 19, style: .continuous)) }
           else { Image(systemName: "person.2.fill").font(.system(size: 48)).frame(height: 84) }
         }.accessibilityHidden(true)
         Text("Use \(welcome.title.isEmpty ? "this app" : welcome.title) together").font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 14)
@@ -117,6 +126,13 @@ struct WelcomeSheet: View {
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
     }
     .tint(.primary).presentationDetents([.height(460)]).presentationBackground(Color(uiColor: .systemBackground)).onDisappear { joining?.cancel() }
+  }
+
+  /// It's as big as whoever shares it made it, so it's never opened in full.
+  private static func small(_ data: Data) -> UIImage? {
+    guard data.count < 2_000_000, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 252] as CFDictionary
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options).map(UIImage.init)
   }
 
   private func join() {

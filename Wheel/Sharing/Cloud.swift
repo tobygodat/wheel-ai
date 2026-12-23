@@ -1,10 +1,9 @@
 import CloudKit
-import UIKit
 
 /// What an app that's shared through iCloud needs from it.
 nonisolated protocol Cloud: Sendable {
-  /// Throws if this phone can't use iCloud at all, in words for the person.
-  func check() async throws
+  /// iCloud's own name for whoever is signed in. Throws, in words for them, if this phone can't use iCloud.
+  func account() async throws -> String
   /// Makes a place that only the people who get invited can see.
   func make(_ place: Place, title: String, picture: Data?) async throws
   /// What changed there since `token`, or everything if that's nil.
@@ -56,7 +55,9 @@ nonisolated enum CloudTrouble: Error {
   case clash
   /// It isn't there any more, or not for this person.
   case gone
-  /// It can't be done now. The words are for the person, if there's anything to say.
+  /// iCloud can't be reached now, and should be tried again after that many seconds.
+  case away(String, Double)
+  /// Something has to happen first. The words are for the person, if there's anything to say.
   case wait(String?, Double)
 }
 
@@ -65,6 +66,7 @@ extension CloudTrouble: LocalizedError {
     switch self {
     case .clash: "Someone changed it at the same moment. Try again."
     case .gone: "This isn't shared any more."
+    case .away(let words, _): words + " Try again in a moment."
     case .wait(let words, _): words ?? "iCloud isn't answering. Try again in a moment."
     }
   }
@@ -77,8 +79,12 @@ nonisolated struct ICloud: Cloud {
   /// of a type or a field once it's in use, so anything new goes inside the file.
   private static let type = "Piece", content = "content"
 
-  /// Only people who were invited, and all of them can change things.
-  static var options: CKAllowedSharingOptions { .init(allowedParticipantPermissionOptions: .readWrite, allowedParticipantAccessOptions: .specifiedRecipientsOnly) }
+  /// Only people who were invited, and all of them can change things. Only whoever shares it can invite someone.
+  static var options: CKAllowedSharingOptions {
+    let options = CKAllowedSharingOptions(allowedParticipantPermissionOptions: .readWrite, allowedParticipantAccessOptions: .specifiedRecipientsOnly)
+    options.allowsParticipantsToInviteOthers = false
+    return options
+  }
 
   private func zone(_ place: Place) -> CKRecordZone.ID { .init(zoneName: place.zone, ownerName: place.owner ?? CKCurrentUserDefaultName) }
   private func database(_ place: Place) -> CKDatabase { place.owner == nil ? Self.container.privateCloudDatabase : Self.container.sharedCloudDatabase }
@@ -91,30 +97,52 @@ nonisolated struct ICloud: Cloud {
       (setup.qualityOfService, setup.timeoutIntervalForRequest, setup.timeoutIntervalForResource) = (.userInitiated, 20, 120)
       return try await database(place).configuredWith(configuration: setup) { try await work($0) }
     } catch {
-      if let missing, let code = (error as? CKError)?.code, code == .unknownItem || code == .permissionFailure { throw missing }
-      throw Self.plain(error)
+      let code = (error as? CKError)?.code, trouble = missing != nil && (code == .unknownItem || code == .permissionFailure) ? missing! : Self.plain(error)
+      if case CloudTrouble.gone = trouble { try await look(for: place) }
+      throw trouble
     }
   }
 
-  func check() async throws {
-    let words: String? = switch try? await Self.container.accountStatus() {
-    case .available: nil
-    case .noAccount: "Sign in to iCloud in Settings first."
-    case .restricted: "iCloud isn't allowed on this phone."
-    default: "iCloud isn't answering. Try again in a moment."
-    }
-    if let words { throw CloudTrouble.wait(words, 15) }
+  /// Throws if it's somebody else who is signed in now. Then nothing there can be found, but it isn't gone.
+  private func look(for place: Place) async throws {
+    guard let account = place.account else { return }
+    let now: CKRecord.ID
+    do { now = try await Self.container.userRecordID() } catch { throw Self.plain(error) }
+    if now.recordName != account { throw CloudTrouble.wait("This is shared through another iCloud account than the one on this phone. Sign in to that one to go on.", 60) }
+  }
+
+  func account() async throws -> String {
+    do {
+      switch try await Self.container.accountStatus() {
+      case .available: return try await Self.container.userRecordID().recordName
+      case .noAccount: throw CloudTrouble.wait("Sign in to iCloud in Settings first.", 15)
+      case .restricted: throw CloudTrouble.wait("iCloud isn't allowed on this phone.", 60)
+      default: throw CloudTrouble.away("iCloud isn't answering.", 15)
+      }
+    } catch { throw Self.plain(error) }
   }
 
   func make(_ place: Place, title: String, picture: Data?) async throws {
     try await with(place) { database in
       _ = try await database.save(CKRecordZone(zoneID: zone(place)))
-      let share = CKShare(recordZoneID: zone(place))
-      share[CKShare.SystemFieldKey.title] = title
-      share[CKShare.SystemFieldKey.thumbnailImageData] = picture
-      share[CKShare.SystemFieldKey.shareType] = "com.tobygodat.wheel.app"
-      share.publicPermission = .none
-      _ = try await database.save(share)
+      _ = try await database.save(new(place, title, picture))
+    }
+  }
+
+  private func new(_ place: Place, _ title: String, _ picture: Data?) -> CKShare {
+    let share = CKShare(recordZoneID: zone(place))
+    share[CKShare.SystemFieldKey.title] = title
+    share[CKShare.SystemFieldKey.thumbnailImageData] = picture
+    share[CKShare.SystemFieldKey.shareType] = "com.tobygodat.wheel.app"
+    share.publicPermission = .none
+    return share
+  }
+
+  /// The same for the phone that shares it, and a new one if that has been ended from somewhere else, such as Messages.
+  func share(_ place: Place, title: String, picture: Data?) async throws -> CKShare {
+    do { return try await share(place) } catch CloudTrouble.gone where place.isHost {
+      try await with(place) { _ = try await $0.save(new(place, title, picture)) }
+      return try await share(place)
     }
   }
 
@@ -130,11 +158,14 @@ nonisolated struct ICloud: Cloud {
     let start = token.flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0) }
     do {
       return try await with(place, missing: .gone) { database in
-        var news = News(), since = start, isMore = true
+        var news = News(), since = start, isMore = true, strays: [CKRecord.ID] = []
         while isMore {
           let part = try await database.recordZoneChanges(inZoneWith: zone(place), since: since)
           for (id, result) in part.modificationResultsByID {
-            guard let piece = Place.Piece(rawValue: id.recordName) else { continue }
+            guard let piece = Place.Piece(rawValue: id.recordName) else {
+              if id.recordName != CKRecordNameZoneWideShare { strays.append(id) }
+              continue
+            }
             let record = try result.get().record
             news.found[piece] = .init(content: try Self.read(record), tag: Self.tag(record))
             news.gone.remove(piece)
@@ -143,6 +174,8 @@ nonisolated struct ICloud: Cloud {
           (since, isMore) = (part.changeToken, part.moreComing)
         }
         if start == nil { news.gone = Set([.app, .data]).subtracting(news.found.keys) }
+        // Anyone who was invited can put things there, and it's this person's storage.
+        if place.isHost, !strays.isEmpty { _ = try? await database.modifyRecords(saving: [], deleting: Array(strays.prefix(200)), atomically: false) }
         news.token = try since.map { try NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
         return news
       }
@@ -150,11 +183,9 @@ nonisolated struct ICloud: Cloud {
   }
 
   func put(_ pieces: [Place.Piece: Data], over tags: [Place.Piece: Stamp], in place: Place) async throws -> [Place.Piece: Stamp] {
-    // iOS lets this finish if wheel.ai goes away now.
-    let hold = await Hold()
     let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder); Task { await hold.end() } }
+    defer { try? FileManager.default.removeItem(at: folder) }
     var records: [CKRecord] = []
     for (piece, data) in pieces {
       let file = folder.appending(path: piece.rawValue), old = try tags[piece].map { try Self.record($0) }, record = old ?? CKRecord(recordType: Self.type, recordID: .init(recordName: piece.rawValue, zoneID: zone(place)))
@@ -178,6 +209,8 @@ nonisolated struct ICloud: Cloud {
   }
 
   func leave(_ place: Place) async throws {
+    // For somebody else, it's as if it were gone already.
+    try await look(for: place)
     do {
       try await with(place, missing: .gone) { database in
         if place.isHost { _ = try await database.deleteRecordZone(withID: zone(place)) }
@@ -187,7 +220,9 @@ nonisolated struct ICloud: Cloud {
   }
 
   func people(in place: Place) async throws -> [Person] {
-    let share = try await share(place), me = share.currentUserParticipant
+    let share: CKShare
+    do { share = try await self.share(place) } catch CloudTrouble.gone where place.isHost { return [Person(id: "", isMe: true, isHost: true)] }
+    let me = share.currentUserParticipant
     return share.participants.filter { $0.acceptanceStatus != .removed }.map { one in
       Person(id: one.participantID, name: Self.name(one.userIdentity), isMe: one == me, isHost: one.role == .owner, isInvited: one.acceptanceStatus == .pending)
     }
@@ -210,18 +245,19 @@ nonisolated struct ICloud: Cloud {
     let zone = metadata.share.recordID.zoneID
     guard metadata.containerIdentifier == container.containerIdentifier, zone.zoneName.wholeMatch(of: /[0-9a-f]{64}/) != nil else { return nil }
     let title = (metadata.share[CKShare.SystemFieldKey.title] as? String ?? "").split(whereSeparator: \.isNewline).joined(separator: " ").prefix(60)
-    return Welcome(place: Place(zone: zone.zoneName, owner: zone.ownerName == CKCurrentUserDefaultName ? nil : zone.ownerName), title: String(title), from: name(metadata.ownerIdentity),
+    return Welcome(place: Place(zone: zone.zoneName, owner: metadata.participantRole == .owner ? nil : zone.ownerName), title: String(title), from: name(metadata.ownerIdentity),
                    picture: metadata.share[CKShare.SystemFieldKey.thumbnailImageData] as? Data, metadata: metadata)
   }
 
   // MARK: Records
 
+  /// What's in one. Anyone who was invited could have put it there, so if there's no file, or one that's too big, that's
+  /// the same as one with nothing in it, which nobody can read either.
   private static func read(_ record: CKRecord) throws -> Data {
-    guard let file = (record[content] as? CKAsset)?.fileURL else { throw CloudTrouble.wait(nil, 5) }
-    // Anyone who was invited could have put it there.
+    guard let asset = record[content] as? CKAsset else { return Data() }
+    guard let file = asset.fileURL else { throw CloudTrouble.wait(nil, 5) }
     let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-    guard size <= Parcel.limit else { throw Problem(message: "What's in this app is too big for this phone.") }
-    return try Data(contentsOf: file)
+    return size <= Place.limit ? try Data(contentsOf: file) : Data()
   }
 
   private static func tag(_ record: CKRecord) -> Stamp {
@@ -246,21 +282,14 @@ nonisolated struct ICloud: Cloud {
     case .changeTokenExpired: return error
     case .serverRecordChanged, .unknownItem: return CloudTrouble.clash
     case .zoneNotFound, .userDeletedZone: return CloudTrouble.gone
-    case .networkUnavailable, .networkFailure: return CloudTrouble.wait("There's no connection. What you do here goes through later.", later ?? 5)
+    case .networkUnavailable, .networkFailure: return CloudTrouble.away("There's no connection.", later ?? 5)
     case .notAuthenticated, .accountTemporarilyUnavailable: return CloudTrouble.wait("Sign in to iCloud in Settings first.", 15)
     case .managedAccountRestricted: return CloudTrouble.wait("iCloud isn't allowed on this phone.", 60)
     case .permissionFailure: return CloudTrouble.wait("You can't change this one. Ask whoever shares it.", 30)
     case .participantMayNeedVerification: return CloudTrouble.wait("This invitation went to another address than the one you use for iCloud.", 30)
     case .quotaExceeded: return CloudTrouble.wait("The iCloud storage of whoever shares this is full.", 60)
     case .tooManyParticipants: return CloudTrouble.wait("There are too many people in this one already.", 60)
-    default: return CloudTrouble.wait("iCloud isn't answering. What you do here goes through later.", later ?? 10)
+    default: return CloudTrouble.away("iCloud isn't answering.", later ?? 10)
     }
   }
-}
-
-/// Asks iOS for time to finish something after wheel.ai goes away.
-private final class Hold {
-  private var id = UIBackgroundTaskIdentifier.invalid
-  init() { id = UIApplication.shared.beginBackgroundTask { [weak self] in self?.end() } }
-  func end() { if id != .invalid { UIApplication.shared.endBackgroundTask(id); id = .invalid } }
 }
