@@ -58,7 +58,7 @@ struct EdgeMenu: ViewModifier {
       menu.fixedSize(horizontal: false, vertical: true).frame(width: Self.width)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { full = $0 }
         .opacity(max(0, pull * 1.6 - 0.6))
-        .allowsHitTesting(pull == 1).accessibilityHidden(pull < 1)
+        .allowsHitTesting(pull == 1).accessibilityElement(children: .contain).accessibilityAddTraits(.isModal).accessibilityHidden(pull < 1)
       if busy != nil { ProgressView().controlSize(.small).frame(width: rest).opacity(1 - pull * 3) }
     }
     .frame(width: mix(rest, full.width), height: mix(Self.tall, full.height), alignment: .leading)
