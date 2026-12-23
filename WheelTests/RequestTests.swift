@@ -6,7 +6,7 @@ import Testing
 private nonisolated final class Waiter: Agent, @unchecked Sendable {
   let company = "Test", sees = false, answer: String
   var isOpen: Bool, heard: [String] = []
-  @MainActor init(open: Bool = false) { isOpen = open; answer = "Done.\n\n```js\n\(counter)\n```" }
+  @MainActor init(open: Bool = false) { isOpen = open; answer = "Done.\n\n```js\n\(counter.replacing("(await get(\"https://example.com/n.json\")).n", with: "9"))\n```" }
   func reply(system: String, messages: [Message]) -> AsyncThrowingStream<Piece, Error> {
     heard.append(messages[0].text)
     return AsyncThrowingStream { out in

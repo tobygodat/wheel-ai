@@ -434,6 +434,7 @@
           for (const event of n.on) {
             const id = n.id + ":" + event;
             if (event === "draw") { work(id, name, () => wheel.frame(n.id, 300, 300, 0)); continue; }
+            if (event === "move" && n.kids.length < 2) continue; // There is nothing to reorder.
             const arg = event === "change" ? (n.props.value === "" ? null : n.props.value) ?? SAMPLE.change[n.kind] : event === "tap" && n.kind === "Canvas" ? { x: 10, y: 10 } : SAMPLE[event];
             // The name is part of the key because a different button can turn up in the same place.
             work(name + id, `${name} ${event}`, () => { const fn = handlers[id]; if (fn) settle(fn(arg)); commit(); });

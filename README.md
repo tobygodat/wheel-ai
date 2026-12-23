@@ -23,7 +23,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | --- | --- |
 | `Wheel/Agent` | Connects to Claude, ChatGPT or any OpenAI-compatible server, and turns a request into code |
 | `Wheel/Resources` | `prompt.md` is everything the agent is told. `prelude.js` is the runtime its code runs on, `page.js` the one for pages, and `web.js` what pages made elsewhere get on top |
-| `Wheel/Runtime` | Runs an app, stops endless loops, and tries the controls on new code before you see it |
+| `Wheel/Runtime` | Runs an app, stops endless loops, tries the controls on new code, and uses it for a pretend month before you see it |
 | `Wheel/Primitives` | Draws the primitives, and applies the theme |
 | `Wheel/Pages` | Shows pages, keeps them off the network, and measures and tries each one before you see it |
 | `Wheel/Imports` | Brings in web apps made elsewhere: unpacks them, builds React code, and stands in for what a browser or Claude would give them |
@@ -91,7 +91,9 @@ It's somebody else's code, so it's held to the same rules as any page here. It c
 
 ## When something breaks
 
-wheel.ai tries every button before you see an app, but some things only go wrong later. If a tap fails, the app goes back to how it was before the tap and stays open. You can have your agent fix it from there, or carry on. If a tap sets off something that never ends, the app starts over with what you had saved, and stops if it happens again straight away.
+wheel.ai tries every button before you see an app. Then a pretend person uses it for a month, on a pretend clock, which takes about a second. They fill in forms, change their mind, leave it for a week, and lose the connection now and then. That finds what one try of each button can't: a list that breaks once it's empty, or a weight that drifts each time you switch units. What's broken goes back to the agent. What's only odd, such as a button that never does anything, it gets asked about once.
+
+Some things still go wrong later. If a tap fails, the app goes back to how it was before the tap and stays open. You can have your agent fix it from there, or carry on. If a tap sets off something that never ends, the app starts over with what you had saved, and stops if it happens again straight away.
 
 <img src="assets/undone.png" width="30%" alt="A round of trivia scores with an alert over it: That didn't work. Everything is the way it was before. Ask Agent to Fix It, or Not Now.">
 

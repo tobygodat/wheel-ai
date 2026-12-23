@@ -281,8 +281,8 @@ private func linear() throws -> Connector { Connector(id: "linear", name: "Linea
   /// A repair says what broke, but not whose row it was.
   @Test func problemsInAPrivateAppAreToldWithoutItsData() async throws {
     let state = #"{"rows":{"Fire Bob":{"title":"Fire Bob"}}}"#
-    let good = "app({ name: \"Ok\", icon: { symbol: \"plus\" }, state: { rows: {} }, view: (s) => Screen(\"Ok\", ...Object.values(s.rows).map((r) => Row(r.title, { tap: () => {} }))) })"
-    let bad = good.replacing("tap: () => {}", with: "tap: () => { throw new Error(\"No \" + r.title); }")
+    let good = "app({ name: \"Ok\", icon: { symbol: \"plus\" }, state: { rows: {} }, view: (s) => Screen(\"Ok\", ...Object.values(s.rows).map((r) => Row(r.title, { tap: () => { r.done = !r.done; } }))) })"
+    let bad = good.replacing("tap: () => { r.done = !r.done; }", with: "tap: () => { throw new Error(\"No \" + r.title); }")
     let reply = { (code: String) in "Done.\n\n```js\n\(code)\n```" }
     for isPrivate in [true, false] {
       let seer = Seer([reply(bad), reply(good), "Looks good."])
@@ -300,6 +300,14 @@ private func linear() throws -> Connector { Connector(id: "linear", name: "Linea
     #expect(veil(#"Row "5" by 6" pipe" tap: It broke"#) == #"Row "…" tap: It broke"#)
     #expect(veil(#"Row "5" pipe" tap: It broke"#) == #"Row "…" tap: It broke"#)
     #expect(veil("No room for Ann Lee") == "No room for …")
+    // A month starts from the person's data, so its numbers can be theirs. Others only say what's wrong.
+    #expect(veil("s.a goes from 4312.5 to 4312. Found on day 14 of pretend use, after: Slider to 4,312 › Open the app") == "s.a goes from … to …. Found on day 14 of pretend use, after: Slider to … › Open the app")
+    // One name that has to go leaves the rest of it readable.
+    // Neither does it take away what's wrong with it, or let through the start of a longer text.
+    #expect(veil(#"Text shows NaN, in "Hi Ann Lee, you owe NaN". Found on day 2 of pretend use, after: Open the app"#) == #"Text shows NaN, in "…". Found on day 2 of pretend use, after: Open the app"#)
+    #expect(Maker.veil("No room for Dear Ann, I am wri. Found on day 2 of pretend use, after: Open the app", in: "", state: #"["Dear Ann, I am writing to you"]"#) == "No room for …. Found on day 2 of pretend use, after: Open the app")
+    #expect(veil(#"Button "Add": x is undefined (line 12). Found on day 3 of pretend use, after: Open Link "Ann Lee" › Button "Add""#) == #"Button "Add": x is undefined (line 12). Found on day 3 of pretend use, after: Open Link "…" › Button "Add""#)
+    #expect(veil("It is 420 points wide") == "It is 420 points wide")
   }
 
   @Test func namesFromTheDataAreNotInWhatWasArranged() {

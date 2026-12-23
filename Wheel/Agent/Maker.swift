@@ -36,6 +36,8 @@ nonisolated struct Maker {
   var look: @Sendable (Connector, Tool, JSON) async throws -> String = { _, _, _ in throw Problem(message: "The person said no.") }
   /// Takes pictures of a version that works, for the agent to judge. With none, it's done as soon as it works.
   var shoot: @Sendable (Made) async -> [Picture] = { _ in [] }
+  /// Told of a version that works before the agent goes over it once more without pictures.
+  var land: @Sendable (Made) async -> Void = { _ in }
 
   static let prompt: String = {
     let url = Bundle.main.url(forResource: "prompt", withExtension: "md")!
@@ -47,6 +49,8 @@ nonisolated struct Maker {
     var last: Made?, seen: [Checker.Look] = [], attempt = 1, looks = 0, status = Progress()
     // Once a version works, nothing that goes wrong later can take it away.
     var good: Made?, sittings = 0, slips = 0
+    // What looks odd but may be meant is only brought up once.
+    var asked = false
     let system = [Self.prompt, Connector.brief(connectors), Neighbor.brief(apps)].joined(separator: "\n\n"), isWeb = job.code.map { Source($0).isWeb } ?? false
     var examples: [String: String] = [:]
     while attempt <= attempts {
@@ -124,21 +128,28 @@ nonisolated struct Maker {
       await progress(status)
       for app in apps where examples[app.id] == nil && code.contains(app.id) { examples[app.id] = await app.example() }
       let checked = await Checker.check(code: code, state: job.state, props: .init(connectors: connectors, results: seen, apps: examples))
+      let told = { (all: [String]) in all.map { "- " + (job.isPrivate ? Self.veil($0, in: code, state: job.state) : $0) } }
       let problems = job.request == Self.adapt ? checked.problems : Self.fresh(checked.problems, besides: job.flaws)
       // The first reply describes the app. Later ones only describe repairs.
       var made = Made(code: code, note: last?.note ?? note, checked: checked)
       if problems.isEmpty {
         if good != nil { made.retouched = last?.retouched ?? note }
-        guard sittings < Self.sittings, agent.sees, !isBlind else { return made }
-        status.checking = false; status.fixing = 0; status.sitting = .posing
+        status.checking = false; status.fixing = 0
+        var pictures: [Picture] = []
+        if sittings < Self.sittings, agent.sees, !isBlind {
+          status.sitting = .posing
+          await progress(status)
+          pictures = await shoot(made)
+          try Task.checkCancellation()
+        }
+        // With pictures they go along with those. On their own they're worth a wait once.
+        let doubts = asked || (pictures.isEmpty && good != nil) ? [] : told(checked.doubts)
+        guard !pictures.isEmpty || !doubts.isEmpty else { return made }
+        if pictures.isEmpty { await land(made) } else { sittings += 1; status.pictures = pictures }
+        asked = asked || !doubts.isEmpty; good = made; last = made
+        status.sitting = .judging
         await progress(status)
-        let pictures = await shoot(made)
-        try Task.checkCancellation()
-        guard !pictures.isEmpty else { return made }
-        sittings += 1; good = made; last = made
-        status.sitting = .judging; status.pictures = pictures
-        await progress(status)
-        messages.append(Message(role: .user, text: Self.sitting(sittings, of: job), pictures: pictures))
+        messages.append(Message(role: .user, text: pictures.isEmpty ? Self.wondering(doubts) : Self.sitting(sittings, of: job, doubts: doubts), pictures: pictures))
         continue
       }
       if let good {
@@ -149,7 +160,9 @@ nonisolated struct Maker {
       last = made
       status.checking = false; status.fixing = problems.count
       await progress(status)
-      messages.append(Message(role: .user, text: "I tried the app and hit these problems:\n" + problems.map { "- " + (job.isPrivate ? Self.veil($0, in: code, state: job.state) : $0) }.joined(separator: "\n") + "\n\nFix the causes, with edits where only a few lines change."))
+      let doubts = asked ? [] : told(checked.doubts)
+      asked = asked || !doubts.isEmpty
+      messages.append(Message(role: .user, text: "I tried the app and hit these problems:\n" + told(problems).joined(separator: "\n") + (doubts.isEmpty ? "" : "\n\nThis looks odd too, though you may have meant it:\n" + doubts.joined(separator: "\n")) + "\n\nFix the causes, with edits where only a few lines change."))
     }
     if let good { return good }
     // Something that draws but has a broken corner is still worth handing over.
@@ -185,10 +198,11 @@ nonisolated struct Maker {
   /// How often the agent gets to see its work. The second time is to see whether the changes came out right.
   static let sittings = 2
 
-  static func sitting(_ turn: Int, of job: Job) -> String {
+  static func sitting(_ turn: Int, of job: Job, doubts: [String] = []) -> String {
+    let odd = doubts.isEmpty ? "" : "It was also used for a pretend month, and this looked odd, though you may have meant it. Fix what's a mistake:\n\n\(doubts.joined(separator: "\n"))\n\n"
     if turn > 1 {
       return """
-        Those are the same screens after your changes. If one of the changes came out wrong or broke something else, fix it now with edits. \
+        Those are the same screens after your changes. \(odd)If one of the changes came out wrong or broke something else, fix it now with edits. \
         This is the last look, so leave everything else alone. If they came out right, reply with only: Looks good.
         """
     }
@@ -210,9 +224,20 @@ nonisolated struct Maker {
       - Is anything said twice, or there without a reason?
       - Would you know what it's for with the words blurred, or could it be any app?
 
-      Fix what you find with the smallest changes that really fix it. Don't add features, and don't touch what already looks right. \
+      \(odd)Fix what you find with the smallest changes that really fix it. Don't add features, and don't touch what already looks right. \
       Start with one short sentence for the person on what's better, without mentioning the pictures or anything still wrong. Then send your edits. If you wouldn't change a thing, reply with only: Looks good.
       """
+  }
+
+  /// For an agent that gets no pictures.
+  static func wondering(_ doubts: [String]) -> String {
+    """
+    It works: every button was tried and nothing broke. Then it was used for a pretend month, and this looked odd, though you may have meant it:
+
+    \(doubts.joined(separator: "\n"))
+
+    Fix what's a mistake with the smallest edits that really fix it, and leave everything else alone. Start with one short sentence for the person on what's better. If you meant all of it, reply with only: Looks good.
+    """
   }
 
   /// Runs what the agent asked to see and writes it up. The full results are kept for trying the code on.
@@ -256,14 +281,32 @@ nonisolated struct Maker {
   static func veil(_ problem: String, in code: String, state: String?) -> String {
     // A page that was brought in words its own errors, and could put anything it has read in one.
     if Source(code).isWeb { return "Something in the page broke\(problem.firstMatch(of: /\(line \d{1,6}\)$/).map { " " + $0.output } ?? "")." }
-    var text = problem
-    let names = text.components(separatedBy: "\"")
-    if names.count > 1, names.count.isMultiple(of: 2) || stride(from: 1, to: names.count, by: 2).contains(where: { !code.contains(names[$0]) }) {
-      text = names[0] + "\"…\"" + names[names.count - 1]
+    let isKnown = { (name: String) in name.isEmpty || !code.places(of: name).isEmpty }
+    let words = state.flatMap { try? JSONDecoder().decode(JSON.self, from: Data($0.utf8)) }?.words ?? []
+    // An error can also have the start of a long text in it.
+    let secrets = words.filter { $0.count > 1 }.compactMap { word in problem.contains(word) ? word : problem.start(of: word) }.filter { !isKnown($0) }.sorted { $0.count > $1.count }
+    let hide = { (text: String) in
+      secrets.reduce(into: text) { text, word in
+        // Two letters can be in the middle of any word.
+        let isShort = word.count == 2 && word.allSatisfy(\.isASCII)
+        for place in (isShort ? text.places(of: word) : text.ranges(of: word)).reversed() { text.replaceSubrange(place, with: "…") }
+      }
     }
-    let saved = state.flatMap { try? JSONDecoder().decode(JSON.self, from: Data($0.utf8)) }?.words ?? []
-    for word in saved.sorted(by: { $0.count > $1.count }) where word.count > 2 && !code.contains(word) { text = text.replacing(word, with: "…") }
-    return text
+    guard let (what, when, steps) = Month.Finding.parts(of: problem) else {
+      let names = problem.components(separatedBy: "\"")
+      let isOpen = names.count > 1 && (names.count.isMultiple(of: 2) || stride(from: 1, to: names.count, by: 2).contains { !isKnown(names[$0]) })
+      return hide(isOpen ? names[0] + "\"…\"" + names[names.count - 1] : problem)
+    }
+    // The month's own names never have quotes in them, so each can go alone. What it worked with came from the person's data,
+    // and so could any number it ran into.
+    let part = { (text: String) in
+      let names = text.components(separatedBy: "\"")
+      guard !names.count.isMultiple(of: 2) else { return names[0] + "\"…\"" }
+      return names.enumerated().map { i, name in
+        i.isMultiple(of: 2) ? hide(name.replacing(/(line )?\d+([.,]\d+)*/) { $0.output.1 != nil ? String($0.output.0) : "…" }) : isKnown(name) ? name : "…"
+      }.joined(separator: "\"")
+    }
+    return part(what) + when + steps.map(part).joined(separator: Month.Finding.arrow)
   }
 
   /// `sees` is false for an agent that can't be sent the picture.
@@ -314,5 +357,22 @@ nonisolated struct Maker {
     if !source.isWeb { source.pages = source.pages.filter { source.script.contains($0.key) } }
     let cut = blocks.last.flatMap { $0.end == nil && !$0.label.isEmpty ? $0.label : nil }
     return (lines[..<(blocks.first?.start ?? 0)].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), source.text, missed, cut)
+  }
+}
+
+private nonisolated extension String {
+  /// As much of the start of a long text as is in here.
+  func start(of text: String) -> String? {
+    guard text.count > 8, let first = range(of: text.prefix(8)) else { return nil }
+    return String(zip(self[first.lowerBound...], text).prefix { $0 == $1 }.map(\.0))
+  }
+
+  /// Where a word or a few are in this, leaving out where they're only part of a longer word or number.
+  func places(of words: String) -> [Range<Index>] {
+    let isPart = { (c: Character?) in c.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false }
+    return ranges(of: words).filter { place in
+      let before = place.lowerBound > startIndex ? self[index(before: place.lowerBound)] : nil, after = place.upperBound < endIndex ? self[place.upperBound] : nil
+      return !(isPart(words.first) && isPart(before)) && !(isPart(words.last) && isPart(after))
+    }
   }
 }
