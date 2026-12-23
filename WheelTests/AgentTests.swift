@@ -8,6 +8,8 @@ import UIKit
 /// Plays back a scripted reply per turn and remembers what it was sent.
 nonisolated final class Script: Agent, @unchecked Sendable {
   let company = "Test"
+  /// It has no replies to pictures.
+  let sees = false
   var replies: [String]
   var heard: [[Message]] = []
   init(_ replies: [String]) { self.replies = replies }

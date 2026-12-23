@@ -16,7 +16,7 @@ enum PageCheck {
     for name in Set(found.map(\.name)).sorted() where source.pages[name] == nil {
       problems.append("Page(\"\(name)\") has no page. Add it in its own ```html \(name) block.")
     }
-    guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first }).first else { return problems }
+    guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first { $0.windowLevel == .normal } }).first else { return problems }
     for (place, page) in found.enumerated() {
       // The phone is asleep or in another app. Pages don't draw then, which says nothing about them.
       guard let html = source.pages[page.name], ContinuousClock.now < end, UIApplication.shared.applicationState != .background else { continue }

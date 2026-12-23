@@ -15,7 +15,7 @@
   ];
   const ALIASES = { onTap: "tap", onPress: "tap", action: "tap", onChange: "change", onSubmit: "submit", onDelete: "remove", onClose: "close", label: "text", title: "text", icon: "symbol" };
 
-  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [], reminded = null;
+  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [], views = [], reminded = null;
 
   const isNode = (x) => x !== null && typeof x === "object" && x.__node === true;
 
@@ -161,6 +161,13 @@
     },
     // Just the line for the library and the reminders, without opening the app.
     glance(text) { load(text); return JSON.stringify({ line: glance() ?? "", reminders: reminders() }); },
+    // Made-up data for pictures of the app in use. The person's own app never sees it.
+    sample() {
+      if (!def?.sample) return null;
+      const data = def.sample();
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("sample() must return data in the shape of state");
+      return JSON.stringify({ ...def.state, ...data });
+    },
     info: () => JSON.stringify({ name: String(def?.name ?? ""), symbol: String(def?.icon?.symbol ?? ""), color: String(def?.icon?.color ?? ""), theme: def?.theme ?? {} }),
     call(id, arg) {
       const fn = handlers[id];
@@ -195,9 +202,9 @@
     // Opens every link and sheet and works every control once, nearest first, each from the same starting
     // point. Running out of time then only costs the controls that are furthest in.
     // Returns the errors, so the agent hears about a broken button before the user does, and every page it
-    // came across, so those can be tried too.
+    // came across, so those can be tried too, with a way back to one of each kind of screen that opens.
     rehearse() {
-      const start = JSON.stringify(state), look = JSON.stringify(ui), problems = new Set(), end = Date.now() + 2000, pages = new Map();
+      const start = JSON.stringify(state), look = JSON.stringify(ui), problems = new Set(), end = Date.now() + 2000, pages = new Map(), opened = new Map();
       const reset = () => { state = JSON.parse(start); ui = JSON.parse(look); open = new Set(); timers = {}; };
       // Draws before the first step, because a button works on the data it was drawn with.
       const replay = (trail) => { reset(); nextId = 0; commit(); trail.forEach((step) => step()); };
@@ -209,7 +216,15 @@
         const all = [];
         const walk = (n) => { all.push(n); n.kids.forEach(walk); Object.values(n.slots).forEach((s) => s.forEach(walk)); };
         const page = JSON.parse(commit());
+        if (page.tree.kind === "Tabs" && !page.tree.kids.length) problems.add("Tabs has no Tab in it, so there's nothing on the screen. Its tabs have to be there whatever the data is.");
         walk(page.tree); Object.values(page.screens).forEach(walk);
+        for (const n of all) {
+          const screen = page.screens[n.id];
+          if (!screen) continue;
+          // Every row of a list opens the same kind of screen, so one of them will do. Links without an id are usually different places.
+          const list = n.id.replace(/\/[^/]*$/, ""), key = n.kind === "Link" && !/\/\d+$/.test(n.id) ? list : n.id;
+          if (!opened.has(key) && [...opened.keys()].filter((k) => k.startsWith(list + "/")).length < 2) opened.set(key, { title: String(screen.props.text || n.props.text || ""), trail });
+        }
         const work = (key, what, step) => {
           if (visited.has(key) || visited.size > 400 || Date.now() > end) return;
           visited.add(key);
@@ -238,10 +253,14 @@
       reset();
       nextId = null;
       const found = [...pages.values()];
-      visits = found.map((p) => () => { replay(p.trail); return commit(); });
-      return JSON.stringify({ problems: [...problems].slice(0, 12), pages: found.map(({ id, name }) => ({ id, name })) });
+      const back = (p) => () => { replay(p.trail); return commit(); };
+      visits = found.map(back);
+      views = [{ trail: [] }, ...opened.values()].map(back);
+      return JSON.stringify({ problems: [...problems].slice(0, 12), pages: found.map(({ id, name }) => ({ id, name })), screens: [...opened.values()].map((s) => s.title) });
     },
     // Goes back to where the rehearsal found a page, ready to be used from there.
     visit: (i) => visits[i](),
+    // Goes back to one of the screens it opened, or with 0 to how the app looked before any of it.
+    reopen: (i) => views[i](),
   });
 })(globalThis);

@@ -162,7 +162,7 @@ struct Composer: View {
   var body: some View {
     let ready = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     HStack(alignment: .bottom, spacing: 8) {
-      TextField(prompt, text: $text, axis: .vertical).lineLimit(1...6).focused($focused).padding(.vertical, 7)
+      TextField(prompt, text: $text, axis: .vertical).accessibilityLabel(prompt).lineLimit(1...6).focused($focused).padding(.vertical, 7)
       Button { focused = false; send() } label: {
         Label("Send", systemImage: "arrow.up")
           .labelStyle(.iconOnly).font(.body.weight(.semibold)).foregroundStyle(Color(uiColor: .systemBackground))

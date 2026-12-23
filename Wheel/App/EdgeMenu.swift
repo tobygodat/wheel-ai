@@ -5,24 +5,34 @@ import SwiftUI
 struct EdgeMenu: ViewModifier {
   struct Item: Identifiable {
     var title: String, symbol: String, away = false
+    /// The menu is gone before the action runs, for one that takes a picture of the screen.
+    var atOnce = false
     var action: () -> Void
     var id: String { title }
   }
 
   let items: [Item]
-  /// What's being changed right now. The handle then grows a spinner.
+  /// What's being changed right now. The handle says so once, and then glows until it's done.
   var busy: String?
+  var tint = Color.gray
   var hidden = false
+  /// What's new in the app, told beside the handle for a moment.
+  @Binding var news: String?
+  /// Set when the new version is waiting for them to say so. The handle keeps the app's color until they do.
+  var show: (() -> Void)?
 
   /// How far out it is: 0 is the handle, 1 the menu.
   @State private var pull: CGFloat = 0
   @State private var full = CGSize(width: 250, height: 320)
   @AppStorage("knowsEdgeMenu") private var known = false
   @State private var hinting = false
+  @State private var telling = false
+  /// How far a note has been pushed back towards the edge.
+  @State private var pushed: CGFloat = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  private static let width: CGFloat = 250, tall: CGFloat = 44
-  private var rest: CGFloat { busy == nil ? 4 : 30 }
+  private static let width: CGFloat = 250, rest: CGFloat = 4
+  private var tall: CGFloat { busy == nil && show == nil ? 44 : 64 }
 
   func body(content: Content) -> some View {
     content
@@ -33,7 +43,7 @@ struct EdgeMenu: ViewModifier {
             Color.black.opacity(0.14 * pull).contentShape(.rect).onTapGesture { settle(open: false) }
               .allowsHitTesting(pull > 0).accessibilityHidden(true)
             HStack(spacing: 10) {
-              if hinting, pull == 0 { hint }
+              if pull == 0 { if let news { note(news) } else if telling, let busy { hint(busy) } else if hinting { hint("Pull to change this app") } }
               handle
             }
           }
@@ -43,6 +53,12 @@ struct EdgeMenu: ViewModifier {
       .gesture(EdgePull(on: !hidden && pull < 1) { move(by: $0) } ended: { settle($0) })
       .gesture(EdgeTap(on: !hidden && pull == 0) { settle(open: true) })
       .sensoryFeedback(.impact(weight: .light), trigger: pull == 1) { _, out in out }
+      .animation(.smooth, value: busy)
+      .task(id: busy == nil) {
+        withAnimation(.smooth) { telling = busy != nil }
+        try? await Task.sleep(for: .seconds(4))
+        withAnimation(.smooth) { telling = false }
+      }
       .task(id: hidden) {
         guard !known, !hidden else { return }
         try? await Task.sleep(for: .seconds(1.2))
@@ -53,7 +69,7 @@ struct EdgeMenu: ViewModifier {
   }
 
   private var handle: some View {
-    let shape = RoundedRectangle(cornerRadius: mix(rest / 2, 28), style: .continuous)
+    let shape = RoundedRectangle(cornerRadius: mix(Self.rest / 2, 28), style: .continuous)
     return ZStack(alignment: .leading) {
       // Not there at all while it's closed. Hiding it isn't enough: it's modal, and would still keep VoiceOver from the app.
       if pull > 0 {
@@ -62,13 +78,18 @@ struct EdgeMenu: ViewModifier {
           .opacity(max(0, pull * 1.6 - 0.6))
           .allowsHitTesting(pull == 1).accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
       }
-      if busy != nil { ProgressView().controlSize(.small).frame(width: rest).opacity(1 - pull * 3) }
     }
-    .frame(width: mix(rest, full.width), height: mix(Self.tall, full.height), alignment: .leading)
+    .frame(width: mix(Self.rest, full.width), height: mix(tall, full.height), alignment: .leading)
     .clipShape(shape)
     .glassEffect(.regular, in: shape)
-    .overlay { shape.fill(Color(uiColor: .systemGray)).opacity(busy == nil ? 1 - pull * 6 : 0).allowsHitTesting(false) }
-    .padding(.trailing, mix(busy == nil ? 3 : 5, 10))
+    .overlay {
+      Group {
+        if busy == nil, show == nil { shape.fill(Color(uiColor: .systemGray)) }
+        else if busy == nil || reduceMotion { shape.fill(tint) }
+        else { shape.fill(tint).phaseAnimator([1, 0.25]) { $0.opacity($1) } animation: { _ in .easeInOut(duration: 0.9) } }
+      }.opacity(1 - pull * 6).allowsHitTesting(false)
+    }
+    .padding(.trailing, mix(3, 10))
     .gesture(DragGesture(minimumDistance: 8).onChanged { move(by: -$0.translation.width, from: 1) }.onEnded { settle(-$0.predictedEndTranslation.width, from: 1) }, isEnabled: pull == 1 || pull > 0 && dragging)
     .overlay(alignment: .trailing) {
       if pull == 0 {
@@ -87,7 +108,7 @@ struct EdgeMenu: ViewModifier {
     VStack(spacing: 0) {
       ForEach(items) { item in
         if item.away { Divider().padding(.horizontal, 18).padding(.vertical, 6) }
-        Button { settle(open: false); item.action() } label: {
+        Button { press(item) } label: {
           HStack(spacing: 14) {
             Image(systemName: item.symbol).frame(width: 26)
             Text(item.title).lineLimit(2).multilineTextAlignment(.leading)
@@ -102,10 +123,35 @@ struct EdgeMenu: ViewModifier {
     .accessibilityAction(.escape) { settle(open: false) }
   }
 
-  private var hint: some View {
-    Text("Pull to change this app").font(.subheadline).padding(.horizontal, 14).padding(.vertical, 9)
+  private func hint(_ words: String) -> some View {
+    Text(words).font(.subheadline).contentTransition(.opacity).padding(.horizontal, 14).padding(.vertical, 9)
       .glassEffect(.regular, in: .capsule)
       .transition(.opacity.combined(with: .offset(x: 12))).accessibilityHidden(true)
+  }
+
+  /// Pressing it shows what's waiting, and pushing it back into the edge puts it off.
+  private func note(_ words: String) -> some View {
+    Button { put(away: true); show?() } label: {
+      HStack(spacing: 12) {
+        Text(words).multilineTextAlignment(.leading).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+        if show != nil { Text("Show").fontWeight(.semibold).padding(.horizontal, 14).padding(.vertical, 8).background(.fill.secondary, in: .capsule) }
+      }
+      .font(.subheadline).padding(.leading, 18).padding(.trailing, show == nil ? 18 : 10).padding(.vertical, 12)
+    }
+    // Clear glass is hard to read over an app's own big words.
+    .buttonStyle(.plain).glassEffect(.regular.tint(Color(uiColor: .systemBackground).opacity(0.6)).interactive(), in: .rect(cornerRadius: 24, style: .continuous))
+    .frame(maxWidth: 310, alignment: .trailing).offset(x: pushed)
+    .highPriorityGesture(DragGesture(minimumDistance: 8).onChanged { pushed = max(0, $0.translation.width) }.onEnded { put(away: $0.predictedEndTranslation.width > 90) })
+    .transition(.opacity.combined(with: .offset(x: 12)))
+    .task(id: words) {
+      AccessibilityNotification.Announcement(words).post()
+      try? await Task.sleep(for: .seconds(show == nil ? 8 : 14))
+      if !Task.isCancelled { put(away: true) }
+    }
+  }
+
+  private func put(away: Bool) {
+    withAnimation(.smooth(duration: 0.3)) { if away { news = nil } else { pushed = 0 } } completion: { pushed = 0 }
   }
 
   private func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * pull }
@@ -117,11 +163,17 @@ struct EdgeMenu: ViewModifier {
     pull = to > 1 ? 1 + (to - 1) * 0.08 : max(0.001, to)
   }
 
+  private func press(_ item: Item) {
+    guard item.atOnce else { settle(open: false); return item.action() }
+    pull = 0
+    Task { try? await Task.sleep(for: .milliseconds(30)); item.action() }
+  }
+
   private func settle(_ predicted: CGFloat, from start: CGFloat = 0) { settle(open: start + predicted / Self.width > 0.4) }
 
   private func settle(open: Bool) {
     dragging = false
-    if open { known = true; hinting = false }
+    if open { known = true; hinting = false; news = nil }
     withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.34, bounce: open ? 0.22 : 0)) { pull = open ? 1 : 0 }
   }
 }

@@ -65,6 +65,10 @@ nonisolated final class Engine: @unchecked Sendable {
   func rehearse() throws -> Rehearsal { try decode(text("rehearse", [], within: 6)) }
   /// Goes back to a page the rehearsal found, by its place in `Rehearsal.pages`.
   func visit(_ page: Int) throws -> Commit { try commit("visit", [page]) }
+  /// Goes back to a screen the rehearsal opened, by its place in `Rehearsal.screens` counted from 1. 0 is the first screen.
+  func reopen(_ screen: Int) throws -> Commit { try commit("reopen", [screen]) }
+  /// Data the agent made up to show the app in use, if it did.
+  func sample() throws -> String? { let text = try text("sample", []); return text == "null" || text.isEmpty ? nil : text }
   func frame(_ id: String, _ size: CGSize, _ time: Double) throws -> [Stroke] {
     try decode(text("frame", [id, size.width, size.height, time], within: 0.5))
   }

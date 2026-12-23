@@ -280,7 +280,7 @@ private struct FieldView: View {
     .textInputAutocapitalization(["email", "url"].contains(node.string("keyboard")) ? .never : .sentences)
     .submitLabel(node.handles("submit") ? .done : .return)
     .focused($focused)
-    .onAppear { text = value; if node.flag("focus") { focused = true } }
+    .onAppear { text = value; if node.flag("focus"), !app.isPosing { focused = true } }
     .onChange(of: text) { if text != value { app.send(node, "change", .string(text), animated: false) } }
     .onChange(of: value) { if value != text && !(Double(value) != nil && Double(value) == Double(text)) && !(value == "0" && text.isEmpty) { text = value } }
     .onSubmit { app.send(node, "submit", .string(text)); if node.flag("keepFocus") { focused = true } }

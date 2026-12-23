@@ -155,6 +155,14 @@ nonisolated struct Arrangement: Codable, Hashable, Sendable {
     for name in names { parts[name] = nil }
   }
 
+  /// Only the parts that are named in the code. The other names come from the person's data.
+  func known(in code: String) -> Arrangement {
+    var known = self
+    known.order.removeAll { !code.contains($0) }
+    known.parts = parts.filter { code.contains($0.key) }
+    return known
+  }
+
   /// The same thing in words, so the agent knows what it will be shown as.
   var brief: String? {
     var lines: [String] = []

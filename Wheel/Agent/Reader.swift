@@ -9,7 +9,9 @@ nonisolated struct Reader {
   private(set) var writing = false
   /// Parts in the order the code first names them.
   private(set) var parts: [String] = []
-  private var rest = "", block: String?, body = ""
+  private var rest = "", label: String?, body = ""
+  /// True inside a block, or once there has been one.
+  private(set) var block = false
 
   /// Returns true when there was at least one whole new line.
   mutating func add(_ more: String) -> Bool {
@@ -25,14 +27,15 @@ nonisolated struct Reader {
   private mutating func read(_ line: Substring) {
     lines += 1
     if line.hasPrefix("```") {
-      if block == "sketch" { sketch = body }
-      block = block == nil ? line.dropFirst(3).trimmingCharacters(in: .whitespaces) : nil
+      block = true
+      if label == "sketch" { sketch = body }
+      label = label == nil ? line.dropFirst(3).trimmingCharacters(in: .whitespaces) : nil
       body = ""
-      if let block, block.hasPrefix("j") { writing = true }
+      if let label, label.hasPrefix("j") || label == "edit" { writing = true }
       // Pages come after the script that names them, and take the longest. This is the one being written now.
       if let page = Source.page(line) { parts.removeAll { $0 == page }; parts.append(page) }
-    } else if block == "sketch" { body += line + "\n" }
-    else if let block, block.hasPrefix("j") { for name in Self.parts(in: line) where !parts.contains(name) { parts.append(name) } }
+    } else if label == "sketch" { body += line + "\n" }
+    else if let label, label.hasPrefix("j") || label == "edit" { for name in Self.parts(in: line) where !parts.contains(name) { parts.append(name) } }
   }
 
   static func parts(in code: Substring) -> [String] {
@@ -48,11 +51,14 @@ nonisolated struct Pace: Equatable {
   /// tests, until this phone has three of its own.
   var seconds = 70.0...140.0
   var letters = 13_000.0...23_500.0
+  /// Seconds from first working until the agent is happy with how it looks.
+  var sitting = 15.0...45.0
 
   init() {}
   init(_ kind: String, in defaults: UserDefaults = .standard) {
     seconds = Self.range("pace.\(kind)", in: defaults) ?? seconds
     letters = Self.range("letters.\(kind)", in: defaults) ?? letters
+    sitting = Self.range("sitting.\(kind)", in: defaults) ?? sitting
   }
 
   private static func range(_ key: String, in defaults: UserDefaults) -> ClosedRange<Double>? {
@@ -63,18 +69,21 @@ nonisolated struct Pace: Equatable {
     return at(0.2)...at(0.8)
   }
 
-  static func record(seconds: Double, letters: Int, _ kind: String, in defaults: UserDefaults = .standard) {
-    for (key, value) in [("pace.\(kind)", seconds), ("letters.\(kind)", Double(letters))] {
+  static func record(seconds: Double, letters: Int, sitting: Double? = nil, _ kind: String, in defaults: UserDefaults = .standard) {
+    for (key, value) in [("pace.\(kind)", seconds), ("letters.\(kind)", Double(letters))] + (sitting.map { [("sitting.\(kind)", $0)] } ?? []) {
       defaults.set(Array(((defaults.array(forKey: key) as? [Double] ?? []) + [value]).suffix(20)), forKey: key)
     }
   }
 
-  /// How long is left. Once the reply is coming in, its own speed says more than how long other apps took.
-  func left(after passed: Double, _ now: Maker.Progress) -> String {
-    if now.checking { return "A few seconds left" }
-    guard let speed = now.speed else { return Self.words(seconds.lowerBound - passed, seconds.upperBound - passed) }
+  /// How long is left. Once the reply is coming in, its own speed says more than how long other apps took. `worked` is
+  /// how long ago it first worked, and `sees` whether the agent looks it over after that.
+  func left(after passed: Double, _ now: Maker.Progress, worked: Double? = nil, sees: Bool = false) -> String {
+    if let worked { return Self.words(sitting.lowerBound - worked, sitting.upperBound - worked) }
+    let then = sees ? sitting : 0...0
+    if now.checking { return sees ? Self.words(then.lowerBound, then.upperBound) : "A few seconds left" }
+    guard let speed = now.speed else { return Self.words(seconds.lowerBound - passed + then.lowerBound, seconds.upperBound - passed + then.upperBound) }
     let got = Double(now.letters)
-    return Self.words((letters.lowerBound - got) / speed, (letters.upperBound - got) / speed)
+    return Self.words((letters.lowerBound - got) / speed + then.lowerBound, (letters.upperBound - got) / speed + then.upperBound)
   }
 
   static func words(_ least: Double, _ most: Double) -> String {

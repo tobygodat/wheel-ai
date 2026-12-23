@@ -39,6 +39,28 @@ nonisolated enum JSON: Codable, Hashable, Sendable {
   var bool: Bool? { switch self { case .bool(let v): v; case .number(let v): v != 0; default: nil } }
   var array: [JSON]? { if case .array(let v) = self { v } else { nil } }
 
+  /// The same shape with nothing in it: one of each list, no words or numbers, and no names that aren't in the code.
+  func blank(in code: String) -> JSON {
+    switch self {
+    case .null: .null
+    case .bool: .bool(false)
+    case .number: .number(0)
+    case .string: .string("")
+    case .array(let v): .array(v.prefix(1).map { $0.blank(in: code) })
+    case .object(let v): .object(Dictionary(v.map { (code.contains($0) ? $0 : "…", $1.blank(in: code)) }) { first, _ in first })
+    }
+  }
+
+  /// Every word in it, names included.
+  var words: Set<String> {
+    switch self {
+    case .string(let v): [v]
+    case .array(let v): Set(v.flatMap(\.words))
+    case .object(let v): Set(v.keys).union(v.values.flatMap(\.words))
+    default: []
+    }
+  }
+
   var text: String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -84,11 +106,12 @@ nonisolated struct Glance: Decodable, Sendable {
   var reminders: [Reminder]
 }
 
-/// What came out of trying every control: what broke, and each web page that turned up.
+/// What came out of trying every control: what broke, each web page that turned up, and the titles of the screens it opened.
 nonisolated struct Rehearsal: Decodable, Sendable {
   struct Page: Decodable, Sendable { var id: String; var name: String }
   var problems: [String]
   var pages: [Page]
+  var screens: [String]
 }
 
 nonisolated struct Problem: Error, Equatable, Sendable, LocalizedError {

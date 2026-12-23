@@ -6,6 +6,7 @@ struct Making: View {
   let job: Library.Job
   /// True once the app is in the library and only waiting to be opened.
   let ready: Bool
+  let front: Opening.Front
   let open: () -> Void
   let retry: () -> Void
   let connect: (String) -> Void
@@ -16,7 +17,7 @@ struct Making: View {
   @State private var sketch: MiniApp?
   @State private var side = Side.icon
 
-  enum Side { case layout, icon, pottery }
+  enum Side { case proofs, layout, icon, pottery }
 
   private var record: AppRecord? { library[job.id] }
   private var choice: IconChoice { record?.icon ?? job.bench.choice }
@@ -50,7 +51,9 @@ struct Making: View {
         } else {
           NavigationStack {
             Group {
-              if side == .pottery {
+              if side == .proofs, !job.progress.pictures.isEmpty {
+                Proofs(pictures: job.progress.pictures, front: front)
+              } else if side == .pottery {
                 ThrowView(potter: job.potter) {
                   let glaze = job.potter.glaze
                   change { $0.color = .init(was: original, now: glaze) }
@@ -78,6 +81,8 @@ struct Making: View {
     .environment(\.hostButton, AnyView(down))
     .environment(\.hostTitle, AnyView(sides))
     .onChange(of: job.sketch, initial: true) { draw() }
+    // The real thing beats the sketch, unless someone is working on that.
+    .onChange(of: job.progress.pictures.isEmpty, initial: true) { if !job.progress.pictures.isEmpty, !job.touched { turn(to: .proofs) } }
     .onChange(of: arrangement.color?.now) { sketch?.tint = tint }
     .onChange(of: job.potter.worked) { if job.potter.worked { job.touched = true } }
     .onChange(of: sketch?.picked) { if sketch?.picked != nil { job.touched = true } }
@@ -89,10 +94,11 @@ struct Making: View {
   private var down: some View { Button("All Apps", systemImage: "chevron.down", action: leave).tint(.primary) }
   private var sides: some View {
     Picker("Work on", selection: Binding { side } set: { job.touched = true; turn(to: $0) }) {
+      if !job.progress.pictures.isEmpty { Text("App").tag(Side.proofs) }
       if sketch != nil { Text("Layout").tag(Side.layout) }
       Text("Icons").tag(Side.icon)
       Text("Pottery").tag(Side.pottery)
-    }.pickerStyle(.segmented).frame(maxWidth: sketch == nil ? 194 : 250)
+    }.pickerStyle(.segmented).frame(maxWidth: 138 + (sketch == nil ? 0 : 56) + (job.progress.pictures.isEmpty ? 0 : 56) + 56)
   }
   private func turn(to next: Side) { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { side = next } }
 
@@ -145,12 +151,13 @@ private struct Dock: View {
               VStack(alignment: .leading, spacing: 1) {
                 Text(ready ? "\(name ?? "Your app") is ready" : job.words).font(.subheadline.weight(.semibold)).lineLimit(1).contentTransition(.opacity)
                 if ready { Text("Open it when you're done here.").font(.footnote).foregroundStyle(.secondary) }
-                else { TimelineView(.periodic(from: job.began, by: 1)) { clock in Text(job.pace.left(after: clock.date.timeIntervalSince(job.began), job.progress)).font(.footnote).foregroundStyle(.secondary).monospacedDigit() } }
+                else { TimelineView(.periodic(from: job.began, by: 1)) { clock in Text(job.pace.left(after: clock.date.timeIntervalSince(job.began), job.progress, worked: job.passedAt.map { clock.date.timeIntervalSince($0) }, sees: job.sees)).font(.footnote).foregroundStyle(.secondary).monospacedDigit() } }
               }
               Spacer(minLength: 0)
               if !ready { Image(systemName: "list.bullet").font(.subheadline.weight(.medium)).foregroundStyle(.secondary) }
             }.contentShape(.rect)
           }.buttonStyle(Dimming()).accessibilityHint("Shows each step")
+          if !ready, job.passed != nil { Button("Open Now", action: open).buttonStyle(.bordered).tint(.primary).accessibilityHint("It already works. What the agent improves comes in later.") }
           if ready { Button("Open", action: open).buttonStyle(.borderedProminent).tint(.primary).foregroundStyle(Color(uiColor: .systemBackground)) }
         }
       }.frame(minHeight: 38)
@@ -160,6 +167,7 @@ private struct Dock: View {
     .overlay(alignment: .top) { Divider() }
     .animation(.smooth, value: job.progress)
     .animation(.smooth, value: ready)
+    .animation(.smooth, value: job.passed == nil)
     .sheet(isPresented: $listing) { StepList(job: job, ready: ready, stop: stop) }
   }
 }
@@ -218,15 +226,16 @@ private struct StepList: View {
 extension Library.Job {
   /// Everything between the request and a working app, and how far it has got.
   var steps: [Step] {
-    let now = progress, over = finished, written = over || now.checking || now.fixing > 0
+    let now = progress, over = finished, works = passedAt != nil, written = over || works || now.checking || now.fixing > 0
     var steps = [Step(id: "#think", name: "Think it through", state: now.began || over ? .done : .doing)]
     if isNew, now.sketch != nil || !now.writing { steps.append(Step(id: "#sketch", name: "Sketch the screens", state: now.sketch != nil ? .done : now.began ? .doing : .waiting)) }
     for name in plan + now.parts.filter({ !plan.contains($0) }) {
       steps.append(Step(id: name, name: name, state: written ? .done : name == now.parts.last ? .doing : now.parts.contains(name) ? .done : .waiting, planned: plan.contains(name)))
     }
     if plan.isEmpty { steps.append(Step(id: "#write", name: "Write the app", state: written ? .done : now.writing ? .doing : .waiting)) }
-    steps.append(Step(id: "#check", name: "Try every button", state: over || now.fixing > 0 ? .done : now.checking ? .doing : .waiting))
-    if now.fixing > 0 { steps.append(Step(id: "#fix", name: now.fixing == 1 ? "Fix a problem" : "Fix \(now.fixing) problems", state: over ? .done : .doing)) }
+    steps.append(Step(id: "#check", name: "Try every button", state: over || works || now.fixing > 0 ? .done : now.checking ? .doing : .waiting))
+    if now.fixing > 0, !works { steps.append(Step(id: "#fix", name: now.fixing == 1 ? "Fix a problem" : "Fix \(now.fixing) problems", state: over ? .done : .doing)) }
+    if sees { steps.append(Step(id: "#look", name: "Look it over", state: over ? .done : works ? .doing : .waiting)) }
     return steps
   }
 
@@ -234,6 +243,12 @@ extension Library.Job {
   var words: String {
     let now = progress
     if now.looking { return "Looking at your data" }
+    switch now.sitting {
+    case .posing: return "Taking pictures of it"
+    case .judging: return "Looking it over"
+    case .retouching: return now.checking ? "Trying every button again" : "Touching it up"
+    case nil: break
+    }
     if now.checking { return "Trying every button" }
     if now.fixing > 0 { return now.fixing == 1 ? "Fixing a problem" : "Fixing \(now.fixing) problems" }
     if !now.began { return "Thinking it through" }
