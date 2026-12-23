@@ -15,7 +15,7 @@
   ];
   const ALIASES = { onTap: "tap", onPress: "tap", action: "tap", onChange: "change", onSubmit: "submit", onDelete: "remove", onClose: "close", label: "text", title: "text", icon: "symbol" };
 
-  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [], views = [], reminded = null;
+  let def = null, state = {}, ui = {}, saved = "", open = new Set(), handlers = {}, screens = {}, timers = {}, nextTimer = 1, nextId = null, visits = [], views = [], reminded = null, drawn = null, fault = null;
 
   const isNode = (x) => x !== null && typeof x === "object" && x.__node === true;
 
@@ -89,6 +89,37 @@
     state = old ? { ...fresh, ...old } : fresh;
     if (old && def.migrate) state = def.migrate(state) ?? state;
   }
+
+  // MARK: Going back
+
+  const plain = (x) => x !== null && typeof x === "object" && (Array.isArray(x) || Object.getPrototypeOf(x) === Object.prototype);
+  // Every list and object in `x`, with what's in it. Putting that back leaves each one the same thing. A handler that's
+  // still waiting can be holding on to it, and `ui` can point at something in the data.
+  function snap(x, found = new Map()) {
+    if (plain(x) && !found.has(x)) { found.set(x, Array.isArray(x) ? [...x] : { ...x }); Object.values(x).forEach((v) => snap(v, found)); }
+    return found;
+  }
+  function restore(found) {
+    for (const [now, then] of found) {
+      if (Object.isFrozen(now)) continue;
+      if (Array.isArray(now)) { now.length = 0; then.forEach((v) => now.push(v)); } else { Object.keys(now).forEach((k) => delete now[k]); Object.assign(now, then); }
+    }
+  }
+  // Puts the data back to how it was last drawn, and draws that again. `whole` puts the rest back too.
+  function undo(e, whole) {
+    try {
+      restore(drawn.state);
+      if (whole) restore(drawn.ui);
+      for (const id in timers) if (!drawn.timers[id]) stop(Number(id));
+      if (whole) for (const id in drawn.timers) if (!timers[id]) { timers[id] = drawn.timers[id]; host.timer(Number(id), timers[id].seconds, timers[id].repeats); }
+      return commit({ message: String(e), line: (e && e.line) || 0, undone: whole });
+    } catch { throw e; }
+  }
+  // Runs what a tap or a timer set off. If it breaks, the app goes back to how it was before that, and stays open.
+  function run(fn, whole = true) {
+    try { settle(fn()); return commit(); } catch (e) { return undo(e, whole); }
+  }
+
   const glance = () => (def.glance ? String(def.glance(state) ?? "") : null);
 
   // The notifications the app wants sent, from its data. One that makes no sense is left out, except while
@@ -105,18 +136,19 @@
     });
   }
 
-  function commit() {
+  function commit(problem = null) {
     handlers = {}; screens = {};
     const tree = flatten(asScreen(def.view(state, ui)), "");
-    const text = JSON.stringify(state);
-    const changed = text !== saved;
-    saved = text;
-    const wanted = reminders(), list = JSON.stringify(wanted), moved = list !== reminded;
-    reminded = list;
-    return JSON.stringify({ tree, screens, state: changed ? text : null, glance: glance(), reminders: moved ? wanted : null });
+    const text = JSON.stringify(state), wanted = reminders(), list = JSON.stringify(wanted), line = glance();
+    const changed = text !== saved, moved = list !== reminded;
+    saved = text; reminded = list;
+    // Nothing has failed by now, so this is what a failure goes back to.
+    drawn = { state: snap(state), ui: snap(ui), timers: { ...timers } };
+    return JSON.stringify({ tree, screens, state: changed ? text : null, glance: line, reminders: moved ? wanted : null, problem });
   }
 
-  const report = (e) => host.fail(String((e && e.message) || e), (e && e.line) || 0);
+  // For what goes wrong after a wait, when nothing is there to catch it. The next drawing tells.
+  const report = (e) => { fault = { e, whole: false }; host.fail(String((e && e.message) || e), (e && e.line) || 0); };
   const settle = (r) => { if (r && typeof r.then === "function") r.then(null, report); };
 
   // MARK: What an app calls
@@ -130,18 +162,22 @@
   g.share = (text) => host.share(String(text));
   g.back = () => host.back();
   g.notice = (title, message = "") => host.ask(String(title), String(message), "", false, null);
-  g.confirm = (o, fn) => host.ask(String(o.title ?? ""), String(o.message ?? ""), String(o.action ?? "OK"), !!o.destructive, fn);
+  g.confirm = (o, fn) => host.ask(String(o.title ?? ""), String(o.message ?? ""), String(o.action ?? "OK"), !!o.destructive, () => {
+    try { settle(fn()); } catch (e) { report(e); fault.whole = true; }
+  });
   const wait = (start) => new Promise((resolve, reject) => start((text) => {
     try { resolve(JSON.parse(text)); } catch { resolve(text); }
   }, (message) => reject(new Error(message))));
   g.get = (url) => wait((yes, no) => host.get(String(url), yes, no));
   g.tool = (connector, name, args) => wait((yes, no) => host.tool(String(connector), String(name), JSON.stringify(args ?? {}), yes, no));
   g.open = (url) => host.open(String(url));
+  const stop = (id) => { delete timers[id]; host.cancel(id); };
   const timer = (seconds, repeats, fn) => {
     const id = nextTimer++;
-    timers[id] = { fn, repeats };
-    host.timer(id, Math.max(0.05, Number(seconds) || 0), repeats);
-    return () => { if (delete timers[id]) host.cancel(id); };
+    seconds = Math.max(0.05, Number(seconds) || 0);
+    timers[id] = { fn, repeats, seconds };
+    host.timer(id, seconds, repeats);
+    return () => stop(id);
   };
   g.every = (seconds, fn) => timer(seconds, true, fn);
   g.after = (seconds, fn) => timer(seconds, false, fn);
@@ -171,18 +207,27 @@
     info: () => JSON.stringify({ name: String(def?.name ?? ""), symbol: String(def?.icon?.symbol ?? ""), color: String(def?.icon?.color ?? ""), theme: def?.theme ?? {} }),
     call(id, arg) {
       const fn = handlers[id];
-      if (fn) settle(fn(arg === undefined ? undefined : JSON.parse(arg)));
-      return commit();
+      return run(() => fn && fn(arg === undefined ? undefined : JSON.parse(arg)));
     },
     fire(id) {
       const t = timers[id];
-      if (!t) return null;
+      if (!t) return commit();
       if (!t.repeats) delete timers[id];
-      settle(t.fn());
-      return commit();
+      return run(() => {
+        // One that breaks would only break again the next time.
+        try { return t.fn(); } catch (e) { stop(id); throw e; }
+      }, false);
     },
-    navigate(ids) { open = new Set(JSON.parse(ids)); return commit(); },
-    render: commit,
+    navigate(ids) {
+      const was = open;
+      open = new Set(JSON.parse(ids));
+      try { return commit(); } catch (e) { open = was; return undo(e, true); }
+    },
+    render() {
+      const f = fault;
+      fault = null;
+      return f ? undo(f.e, f.whole) : commit();
+    },
     // One frame of a Canvas. Drawing is recorded as a flat list and replayed natively.
     frame(id, width, height, time) {
       const draw = handlers[id + ":draw"];

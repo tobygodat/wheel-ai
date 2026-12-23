@@ -12,6 +12,8 @@ import SwiftUI
   /// What the app is asking right now. Anything else it asks waits its turn.
   private(set) var question: Question?
   var sharing: String?
+  /// Something that went wrong and that the person wants fixed.
+  var fixing: Problem?
   var tint: Color
   private(set) var theme = Theme()
 
@@ -35,6 +37,7 @@ import SwiftUI
     var wish: Wish?
     /// Set when wheel.ai is the one asking.
     var decide: ((Bool) -> Void)?
+    var isTrouble = false
   }
 
   struct Wish {
@@ -52,7 +55,7 @@ import SwiftUI
   @ObservationIgnored private var source: Source
   /// The screens as the code drew them.
   @ObservationIgnored private var drawn: Commit?
-  @ObservationIgnored private var state: String?
+  @ObservationIgnored private(set) var state: String?
   @ObservationIgnored private var waiting: [Question] = []
   @ObservationIgnored private var timers: [Int: Task<Void, Never>] = [:]
   @ObservationIgnored private var allowed: Set<String>
@@ -63,17 +66,20 @@ import SwiftUI
   @ObservationIgnored private let connectors: Connectors?
   @ObservationIgnored private let save: (_ state: String?, _ glance: String?) -> Void
   @ObservationIgnored private let allow: (String) -> Void
-  @ObservationIgnored private let failed: (Problem) -> Void
+  /// What it has already said went wrong on its own, so it doesn't keep saying it.
+  @ObservationIgnored private var told: Set<String> = []
+  @ObservationIgnored private var lastFall = Date.distantPast
+  @ObservationIgnored private var falls = 0
   @ObservationIgnored private let keep: (Arrangement) -> Void
   /// Takes the new list of reminders and says whether to ask the person about them.
   @ObservationIgnored private let remind: ([Reminder]) -> Bool
   @ObservationIgnored private let reminding: (Bool) -> Void
 
   init(code: String, state: String?, tint: Color, allowed: Set<String> = [], connectors: Connectors? = nil, arrangement: Arrangement = Arrangement(), isSketch: Bool = false, posing: Engine? = nil,
-       save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in }, failed: @escaping (Problem) -> Void = { _ in },
+       save: @escaping (String?, String?) -> Void = { _, _ in }, allow: @escaping (String) -> Void = { _ in },
        keep: @escaping (Arrangement) -> Void = { _ in }, remind: @escaping ([Reminder]) -> Bool = { _ in false }, reminding: @escaping (Bool) -> Void = { _ in }) {
     self.code = code; source = Source(code); self.state = state; self.tint = tint; self.allowed = allowed; self.connectors = connectors
-    self.save = save; self.allow = allow; self.failed = failed; self.keep = keep; self.remind = remind; self.reminding = reminding
+    self.save = save; self.allow = allow; self.keep = keep; self.remind = remind; self.reminding = reminding
     self.arrangement = arrangement; self.isSketch = isSketch; isPosing = posing != nil; arranging = isSketch
     if let posing { engine = posing; theme = Theme(try? posing.info()["theme"]) } else { load() }
   }
@@ -86,9 +92,10 @@ import SwiftUI
   var openSheets: [String] { ([tree].compactMap(\.self) + screens.values).flatMap { $0.all("Sheet") }.map(\.id).filter { screens[$0] != nil } }
 
   /// Swaps in new code and keeps the data. The person stays on the screen they were on, if the new code has it too.
-  func replace(code: String) {
+  /// `now` doesn't wait for them to finish what they're in the middle of.
+  func replace(code: String, now: Bool = false) {
     offered = false
-    guard !isBusy || problem != nil else { next = code; return }
+    guard !isBusy || problem != nil || now else { next = code; return }
     let before = paths
     next = nil
     dressing?()
@@ -121,7 +128,7 @@ import SwiftUI
     Task { if self.next == next, !offered, !isBusy { replace(code: next) } }
   }
 
-  func restart() { paths = [:]; replace(code: next ?? code) }
+  func restart() { paths = [:]; replace(code: next ?? code, now: true) }
 
   /// Shows what its engine has just drawn, with every screen that's open where it belongs.
   func pose(_ commit: Commit, tab: String? = nil) {
@@ -160,6 +167,7 @@ import SwiftUI
     waiting = []
     question = nil
     problem = nil
+    told = []
     loading = 0
     engine = nil
     do {
@@ -190,7 +198,8 @@ import SwiftUI
       self?.perform { try $0.call(id + ":" + name, value) }
     }
     page.leave = { [weak self] in self?.lastTap = .now; self?.leave(for: $0) }
-    page.failed = { [weak self] in self?.stop($0) }
+    // One that was already showing still is.
+    page.failed = { [weak self, weak page] in if page?.ready == true { self?.trouble($0) } else { self?.stop($0) } }
     // Nobody is holding the phone for an app that's having its picture taken.
     if !isPosing { page.feel = Haptic.play }
     pages[id] = page
@@ -258,7 +267,33 @@ import SwiftUI
     do {
       let commit = try work(engine)
       if animated { withAnimation(.snappy) { apply(commit) } } else { apply(commit) }
-    } catch { stop(error) }
+      if let slip = commit.problem { trouble(slip.problem, undone: slip.undone) }
+    } catch { if engine.isStuck { startOver(after: error) } else { stop(error) } }
+  }
+
+  /// A script that never ends can't be stopped, only left behind. A new engine carries on from what was saved.
+  private func startOver(after error: Error) {
+    // Every one left behind keeps a processor busy until wheel.ai is quit.
+    guard lastFall < .now.addingTimeInterval(-20), falls < 3 else { return stop(error) }
+    (lastFall, falls) = (.now, falls + 1)
+    let before = paths
+    paths = [:]
+    load()
+    guard problem == nil else { return }
+    if before.values.contains(where: { !$0.isEmpty }) {
+      if let commit = try? engine?.navigate(before.values.flatMap { $0 }), commit.problem == nil { paths = before; apply(commit) } else { load() }
+    }
+    if problem == nil { trouble(error as? Problem ?? Problem(message: error.localizedDescription)) }
+  }
+
+  /// Says that something went wrong and offers to have it fixed. The app stays as it is.
+  private func trouble(_ problem: Problem, undone: Bool = false) {
+    guard !isPosing, !isSketch, undone || told.insert(problem.message).inserted, question?.isTrouble != true, !waiting.contains(where: \.isTrouble) else { return }
+    // The fix waits for them to be done here, and being done here may be what fails.
+    if undone, next != nil, !offered { Task { replace(code: next ?? code, now: true) }; return }
+    Haptic.play("error")
+    ask(Question(title: undone ? "That didn't work" : "Something went wrong", message: undone ? "Everything is the way it was before." : "What you've saved is still there.",
+                 action: "Ask Agent to Fix It", decide: { [weak self] in if $0 { self?.fixing = problem } }, isTrouble: true))
   }
 
   private func apply(_ commit: Commit) {
@@ -281,7 +316,7 @@ import SwiftUI
 
   /// Once, when there is first something to remind them of, with that as the example.
   private func askToRemind(_ list: [Reminder]) {
-    guard question?.decide == nil, !waiting.contains(where: { $0.decide != nil }),
+    guard question?.decide == nil || question?.isTrouble == true, !waiting.contains(where: { $0.decide != nil && !$0.isTrouble }),
           let (first, when) = list.compactMap({ one in one.slots(after: .now).first.map { (one, $0.next) } }).min(by: { $0.1 < $1.1 }) else { return }
     ask(Question(title: "Let this app remind you?", message: "The first would be “\(first.title)”, \(when.formatted(.dateTime.weekday(.wide).month().day().hour().minute())).", action: "Allow", decide: reminding))
   }
@@ -334,13 +369,13 @@ import SwiftUI
     timers.values.forEach { $0.cancel() }
     timers = [:]
     self.problem = problem
-    failed(problem)
   }
 
   private func host() -> Host {
     // These arrive on the engine's thread while the main thread waits for it, so each one hops over.
     Host(
-      fail: { [weak self] p in Task { @MainActor in self?.stop(p) } },
+      // The script keeps what went wrong until it next draws.
+      fail: { [weak self] _ in Task { @MainActor in self?.perform { try $0.redraw() } } },
       haptic: { kind in Task { @MainActor in Haptic.play(kind) } },
       copy: { text in Task { @MainActor in UIPasteboard.general.string = text } },
       share: { [weak self] text in Task { @MainActor in self?.sharing = text } },

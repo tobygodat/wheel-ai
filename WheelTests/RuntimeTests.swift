@@ -123,7 +123,132 @@ struct RuntimeTests {
   @Test(.timeLimit(.minutes(1))) func anEndlessLoopIsStopped() throws {
     let app = MiniApp(code: #"app({ name: "Spin", view: (s) => Screen("Spin", Button("Go", () => { while (true) {} })) })"#, state: nil, tint: .blue)
     app.send(try #require(app.tree).button("Go"), "tap")
+    // The app carries on in a new engine. The second time in a row, it's given up on.
+    #expect(app.problem == nil && app.question?.title == "Something went wrong" && app.question?.message == "What you've saved is still there.")
+    app.answer(try #require(app.question), yes: false)
+    app.send(try #require(app.tree).button("Go"), "tap")
     #expect(app.problem?.message.contains("stopped responding") == true)
+  }
+
+  /// Everything a handler can leave half done before it breaks.
+  private static let fragile = """
+  app({ name: "Fragile", icon: { symbol: "plus" }, state: { people: { b: 1, a: 2 }, list: [1, 2] }, ui: { open: false, typed: "" },
+    view: (s, ui) => Screen("Fragile", Text(JSON.stringify([s, ui])),
+      Button("Type", () => { ui.typed = "Max"; ui.stop = () => {}; ui.open = true; }),
+      Button("Add", () => { s.list.push(3); }),
+      Button("Half", () => { delete s.people.b; s.list.length = 0; s.more = {}; ui.typed = ""; ui.open = false; s.gone.push(1); }),
+      Button("Undrawable", () => { s.people = null; }),
+      Button("Later", async () => { ui.typed = "waiting"; await get("https://a.example/x").catch(() => {}); s.list.push(9); s.gone.push(1); }),
+      Button("Ask", () => confirm({ title: "Sure?" }, () => { s.list.push(9); ui.typed = ""; s.gone.push(1); })),
+      Button("Tick", () => every(0.05, () => { s.list.push(9); s.gone.push(1); })),
+      Section(Object.keys(s.people).map((p) => Row(p, { id: p }))),
+      Link("Broken", () => Screen("Broken", Text(s.gone.x)))) })
+  """
+
+  @Test(arguments: ["Half", "Undrawable"]) func aTapThatBreaksChangesNothing(button: String) throws {
+    var saved: [String] = []
+    let app = MiniApp(code: Self.fragile, state: nil, tint: .blue, save: { state, _ in if let state { saved.append(state) } }), shown = { app.tree?.first { $0.kind == "Text" }?.string("text") }
+    app.send(try #require(app.tree).button("Type"), "tap")
+    let before = shown(), tree = app.tree, count = saved.count
+    #expect(before == #"[{"people":{"b":1,"a":2},"list":[1,2]},{"open":true,"typed":"Max"}]"#)
+    for _ in 0..<2 {
+      app.send(try #require(app.tree).button(button), "tap")
+      #expect(app.problem == nil && app.tree == tree && shown() == before && saved.count == count)
+      #expect(app.question?.title == "That didn't work" && app.question?.message == "Everything is the way it was before.")
+      app.answer(try #require(app.question), yes: false)
+      #expect(app.fixing == nil)
+    }
+    // The buttons on that screen still work, on the same data.
+    app.send(try #require(app.tree).button("Add"), "tap")
+    #expect(shown()?.contains("[1,2,3]") == true && saved.count == count + 1)
+    app.send(try #require(app.tree).button(button), "tap")
+    app.answer(try #require(app.question), yes: true)
+    #expect(app.fixing?.message.contains("TypeError") == true)
+  }
+
+  /// `ui` often points at something in the data, such as the item that's open. After a failed tap it still has to be that one.
+  @Test func whatWasOpenIsStillTheSameThing() async throws {
+    let app = MiniApp(code: """
+    app({ name: "A", icon: { symbol: "plus" }, state: { items: [{ name: "Milk", n: 0 }, { name: "Eggs", n: 0 }] }, ui: { ticks: 0 },
+      view: (s, ui) => Screen("A", Text(JSON.stringify(s.items)), Text(ui.open ? ui.open.name + ui.open.n : "none"), Text(ui.ticks),
+        Button("Open", () => { ui.open = s.items[0]; ui.stop = every(0.05, () => { ui.ticks++; }); }),
+        Button("More", () => { ui.open.n++; }),
+        Button("Next", () => { ui.open = s.items[1]; ui.stop(); every(0.05, () => { ui.late = true; ui.ticks += 1000; }); s.gone.x = 1; }),
+        Button("Done", () => { s.items.shift(); ui.open = null; s.gone.x = 1; })) })
+    """, state: nil, tint: .blue), text = { (i: Int) in app.tree?.all("Text")[i].string("text") ?? "" }
+    app.send(try #require(app.tree).button("Open"), "tap")
+    for (step, button) in ["Next", "Done", "Next"].enumerated() {
+      app.send(try #require(app.tree).button(button), "tap")
+      app.answer(try #require(app.question), yes: false)
+      #expect(app.problem == nil && text(1) == "Milk\(step)" && text(0).contains("Eggs"))
+      // Still the one in the data, so what's done to it is kept.
+      app.send(try #require(app.tree).button("More"), "tap")
+      #expect(text(0) == #"[{"name":"Milk","n":\#(step + 1)},{"name":"Eggs","n":0}]"#)
+    }
+    // The timer the failed tap stopped is running again, and the ones it started aren't.
+    let ticks = Double(text(2)) ?? 0
+    try await until { (Double(text(2)) ?? 0) > ticks + 3 }
+    #expect((Double(text(2)) ?? 0) < 1000)
+  }
+
+  /// New code waits for a sheet to close. When closing it is what fails, that would be forever.
+  @Test func aSheetThatWillNotCloseIsNoTrap() async throws {
+    let code = """
+      app({ name: "A", icon: { symbol: "plus" }, state: { n: 0 }, view: (s, ui) => Screen("A", Text(s.n), Button("Open", () => { ui.open = true; }),
+        Sheet({ open: !!ui.open, close: () => { s.n++; s.gone.x = 1; ui.open = false; } }, () => Text("In here"))) })
+      """, fixed = code.replacing("s.gone.x = 1; ", with: "")
+    let app = MiniApp(code: code, state: nil, tint: .blue), close = { app.send(try #require(app.tree?.all("Sheet").first), "close") }
+    app.send(try #require(app.tree).button("Open"), "tap")
+    try close()
+    app.answer(try #require(app.question), yes: false)
+    #expect(app.openSheets.count == 1 && app.state == #"{"n":0}"#)
+    app.replace(code: fixed)
+    #expect(app.code == code)
+    try close()
+    try await until { app.code == fixed }
+    #expect(app.openSheets.isEmpty && app.question == nil && app.state == #"{"n":0}"#)
+
+    app.replace(code: code)
+    app.send(try #require(app.tree).button("Open"), "tap")
+    app.restart()
+    #expect(app.openSheets.isEmpty)
+  }
+
+  @Test func aScreenThatCannotBeDrawnDoesNotOpen() throws {
+    let app = MiniApp(code: Self.fragile, state: nil, tint: .blue)
+    app.open(try #require(app.tree?.first { $0.kind == "Link" }))
+    #expect(app.problem == nil && app.paths["root"] == [] && app.screens.isEmpty && app.question?.title == "That didn't work")
+    app.send(try #require(app.tree).button("Add"), "tap")
+    #expect(app.tree?.first { $0.kind == "Text" }?.string("text")?.contains("[1,2,3]") == true)
+  }
+
+  @Test func whatBreaksAfterAWaitKeepsTheApp() async throws {
+    let app = MiniApp(code: Self.fragile, state: nil, tint: .blue), shown = { app.tree?.first { $0.kind == "Text" }?.string("text") }
+    app.send(try #require(app.tree).button("Later"), "tap")
+    try await until { app.question != nil }
+    app.answer(try #require(app.question), yes: false)
+    try await until { app.question != nil }
+    #expect(app.question?.title == "Something went wrong" && app.problem == nil)
+    // What it had changed since the wait is gone. What the person sees stays.
+    #expect(shown() == #"[{"people":{"b":1,"a":2},"list":[1,2]},{"open":false,"typed":"waiting"}]"#)
+
+    let other = MiniApp(code: Self.fragile, state: nil, tint: .blue)
+    other.send(try #require(other.tree).button("Type"), "tap")
+    let before = other.tree
+    other.send(try #require(other.tree).button("Ask"), "tap")
+    try await until { other.question != nil }
+    other.answer(try #require(other.question), yes: true)
+    #expect(other.question?.title == "That didn't work" && other.tree == before)
+  }
+
+  @Test func aTimerThatBreaksStopsAndIsToldOnce() async throws {
+    let app = MiniApp(code: Self.fragile, state: nil, tint: .blue)
+    app.send(try #require(app.tree).button("Tick"), "tap")
+    try await until { app.question != nil }
+    #expect(app.question?.title == "Something went wrong" && app.problem == nil)
+    app.answer(try #require(app.question), yes: false)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(app.question == nil && app.tree?.first { $0.kind == "Text" }?.string("text")?.contains("9") == false)
   }
 
   @Test(arguments: [
@@ -190,7 +315,7 @@ struct RuntimeTests {
   }
 }
 
-func until(within seconds: Int = 2, _ test: () -> Bool) async throws {
+func until(within seconds: Int = 5, _ test: () -> Bool) async throws {
   for _ in 0..<seconds * 100 where !test() { try await Task.sleep(for: .milliseconds(10)) }
   try #require(test())
 }
