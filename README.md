@@ -91,7 +91,7 @@ To try Home Screen icons in a simulator, use iOS 27. Xcode signs simulator build
 - GitHub, Slack, Google, Figma and Asana only accept apps they have approved, so they aren't in the list. Zapier reaches many of them.
 - Some services don't label which tools only read. Their tools are treated as changes, so they need a tap each time.
 - Apps don't run in the background, so nothing updates until you open one.
-- Apps can't use photos, the camera, location or notifications yet. They can read from the web once the person allows a site.
+- Apps can't use photos, the camera or location yet. They can read from the web once the person allows a site.
 - Making an app stops about 30 seconds after wheel.ai leaves the screen.
 - Games have no parts to arrange, so they get Icons and Pottery. A page counts as one part.
 - A page that uses a code library needs a connection the first time, while the app is being made.
