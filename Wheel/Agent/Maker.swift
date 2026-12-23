@@ -20,6 +20,9 @@ nonisolated struct Maker {
     var arranged: String?
     /// The screen they were looking at when they asked for a change.
     var view: Picture?
+    /// What was wrong with an app from the moment it was brought in, and what its page has complained about since.
+    var flaws: [String] = []
+    var faults: [String] = []
     /// The apps that read what this one saves, by name.
     var readers: [String] = []
   }
@@ -44,8 +47,8 @@ nonisolated struct Maker {
     var last: Made?, seen: [Checker.Look] = [], attempt = 1, looks = 0, status = Progress()
     // Once a version works, nothing that goes wrong later can take it away.
     var good: Made?, sittings = 0, slips = 0
+    let system = [Self.prompt, Connector.brief(connectors), Neighbor.brief(apps)].joined(separator: "\n\n"), isWeb = job.code.map { Source($0).isWeb } ?? false
     var examples: [String: String] = [:]
-    let system = [Self.prompt, Connector.brief(connectors), Neighbor.brief(apps)].joined(separator: "\n\n")
     while attempt <= attempts {
       try Task.checkCancellation()
       var text = "", raw: JSON?, reader = Reader(), started = ContinuousClock.now
@@ -55,7 +58,7 @@ nonisolated struct Maker {
           switch piece {
           case .text(let more):
             if text.isEmpty {
-              started = .now; status.letters = 0; status.began = true; status.looking = false; status.checking = false
+              started = .now; status.letters = 0; status.began = true; status.looking = false; status.reading = false; status.checking = false
               if good == nil { status.parts = [] }
               await progress(status)
             }
@@ -90,12 +93,16 @@ nonisolated struct Maker {
         // Nothing to fix, in its own words.
         if let good { return good }
         if let service = Self.block("connect", in: text) { throw AgentError.needs(service.body.trimmingCharacters(in: .whitespacesAndNewlines), service.note) }
-        if looks < 3, let wanted = Self.block("look", in: text) {
+        if looks < (isWeb ? 12 : 3), let wanted = Self.block("look", in: text) {
           looks += 1
+          let read = isWeb ? Self.read(wanted.body, in: Source(last?.code ?? job.code ?? "")) : nil
           // Only a service has the person's own data to show.
-          status.looking = wanted.body.contains("connector")
+          status.reading = read != nil
+          status.looking = read == nil && wanted.body.contains("connector")
           await progress(status)
-          messages.append(Message(role: .user, text: await results(of: wanted.body, seen: &seen, examples: &examples)))
+          var found = read ?? ""
+          if read == nil { found = await results(of: wanted.body, seen: &seen, examples: &examples) }
+          messages.append(Message(role: .user, text: found))
           continue
         }
         attempt += 1
@@ -117,9 +124,10 @@ nonisolated struct Maker {
       await progress(status)
       for app in apps where examples[app.id] == nil && code.contains(app.id) { examples[app.id] = await app.example() }
       let checked = await Checker.check(code: code, state: job.state, props: .init(connectors: connectors, results: seen, apps: examples))
+      let problems = job.request == Self.adapt ? checked.problems : Self.fresh(checked.problems, besides: job.flaws)
       // The first reply describes the app. Later ones only describe repairs.
       var made = Made(code: code, note: last?.note ?? note, checked: checked)
-      if checked.problems.isEmpty {
+      if problems.isEmpty {
         if good != nil { made.retouched = last?.retouched ?? note }
         guard sittings < Self.sittings, agent.sees, !isBlind else { return made }
         status.checking = false; status.fixing = 0; status.sitting = .posing
@@ -139,9 +147,9 @@ nonisolated struct Maker {
         made.retouched = note
       }
       last = made
-      status.checking = false; status.fixing = checked.problems.count
+      status.checking = false; status.fixing = problems.count
       await progress(status)
-      messages.append(Message(role: .user, text: "I tried the app and hit these problems:\n" + checked.problems.map { "- " + (job.isPrivate ? Self.veil($0, in: code, state: job.state) : $0) }.joined(separator: "\n") + "\n\nFix the causes, with edits where only a few lines change."))
+      messages.append(Message(role: .user, text: "I tried the app and hit these problems:\n" + problems.map { "- " + (job.isPrivate ? Self.veil($0, in: code, state: job.state) : $0) }.joined(separator: "\n") + "\n\nFix the causes, with edits where only a few lines change."))
     }
     if let good { return good }
     // Something that draws but has a broken corner is still worth handing over.
@@ -159,6 +167,8 @@ nonisolated struct Maker {
     /// Letters a second, once enough of them have come in to tell.
     var speed: Double?
     var looking = false
+    /// Reading more of an app that's too long to be shown whole.
+    var reading = false
     var checking = false
     /// How many problems the last try had.
     var fixing = 0
@@ -244,6 +254,8 @@ nonisolated struct Maker {
   /// What went wrong, without the person's data. A name in quotes only stays if it's in the code. A name can have
   /// quotes in it too, so if one has to go, so does everything from the first quote to the last.
   static func veil(_ problem: String, in code: String, state: String?) -> String {
+    // A page that was brought in words its own errors, and could put anything it has read in one.
+    if Source(code).isWeb { return "Something in the page broke\(problem.firstMatch(of: /\(line \d{1,6}\)$/).map { " " + $0.output } ?? "")." }
     var text = problem
     let names = text.components(separatedBy: "\"")
     if names.count > 1, names.count.isMultiple(of: 2) || stride(from: 1, to: names.count, by: 2).contains(where: { !code.contains(names[$0]) }) {
@@ -257,7 +269,8 @@ nonisolated struct Maker {
   /// `sees` is false for an agent that can't be sent the picture.
   static func opening(_ job: Job, sees: Bool = true) -> String {
     guard let code = job.code else { return job.request }
-    var parts = ["This is the app now:\n\n\(Source(code).fenced)"]
+    let source = Source(code)
+    var parts = source.isWeb ? [web, "This is the app now:\n\n\(source.brief())"] : ["This is the app now:\n\n\(source.fenced)"]
     if job.isPrivate, let state = job.state {
       let shape = (try? JSONDecoder().decode(JSON.self, from: Data(state.utf8)))?.blank(in: code).text ?? "{}"
       parts.append("The person's saved data has things in it from a service they haven't let you look at, so this is only its shape, emptied:\n\n```json\n\(shape.prefix(4_000))\n```")
@@ -270,6 +283,8 @@ nonisolated struct Maker {
         : "They could draw on a picture of their screen to point at what they mean, but it can't be sent to you. Go by their words, and by the code.")
     }
     if let problem = job.problem?.localizedDescription { parts.append("It just failed with this error: \(job.isPrivate ? veil(problem, in: code, state: job.state) : problem)") }
+    if !job.flaws.isEmpty { parts.append("When it was last tried, this went wrong\(job.request == adapt ? "" : ". Leave it, unless it's what they're asking about"):\n" + job.flaws.map { "- \(job.isPrivate ? veil($0, in: code, state: job.state) : $0)" }.joined(separator: "\n")) }
+    if !job.faults.isEmpty { parts.append("While they were using it, the page reported:\n" + job.faults.map { "- \(job.isPrivate ? veil($0, in: code, state: job.state) : $0)" }.joined(separator: "\n")) }
     parts.append("Now they ask:\n\n\(job.request)")
     return parts.joined(separator: "\n\n")
   }
@@ -279,22 +294,25 @@ nonisolated struct Maker {
   /// The sketch never counts, even when the reply was cut off after it. A script or page that isn't in the reply
   /// stays as it is in `old`. `cut` is the start of a last block that never ends.
   static func split(_ reply: String, over old: String? = nil) -> (note: String, code: String, missed: [Edits.Edit], cut: String?)? {
-    let lines = reply.components(separatedBy: "\n")
-    let fences = lines.indices.filter { lines[$0].hasPrefix("```") }
-    var source = old.map(Source.init) ?? Source(script: ""), found = false, missed: [Edits.Edit] = []
-    for i in stride(from: 0, to: fences.count - 1, by: 2) where !lines[fences[i]].hasPrefix("```sketch") {
-      let body = lines[(fences[i] + 1)..<fences[i + 1]].joined(separator: "\n")
-      if lines[fences[i]].hasPrefix("```edit") {
-        let edits = Edits(body)
-        missed += edits.apply(to: &source)
+    let lines = reply.components(separatedBy: "\n"), blocks = Source.Block.all(in: lines)
+    var source = old.map { Source($0) } ?? Source(script: ""), found = false, missed: [Edits.Edit] = []
+    for block in blocks where !block.label.hasPrefix("sketch") {
+      guard let end = block.end else { continue }
+      let body = lines[(block.start + 1)..<end].joined(separator: "\n")
+      if block.label.hasPrefix("edit") {
+        let edits = Edits(body), file = block.label.dropFirst(4).trimmingCharacters(in: .whitespaces)
+        missed += edits.apply(to: &source, only: file.isEmpty ? nil : file)
         found = found || !edits.all.isEmpty || !edits.broken.isEmpty
-      } else if let page = Source.page(lines[fences[i]]) { source.pages[page] = body; found = true }
-      else if body.contains("app(") { source.script = body; found = true }
+      } else if let name = Source.file(block.label) {
+        found = true
+        if source.isWeb, let mark = body.split(separator: "\n").first(where: { Source.isShortened(String($0)) }) { missed.append(.init(old: String(mark), new: "")); continue }
+        if source.isWeb { source[name] = body } else { source.pages[name] = body }
+      } else if body.contains("app(") { source.script = body; found = true }
     }
     guard found, !source.script.isEmpty else { return nil }
-    // A page the script no longer names is gone.
-    source.pages = source.pages.filter { source.script.contains($0.key) }
-    let last = fences.count % 2 == 1 ? lines[fences[fences.count - 1]].trimmingCharacters(in: .whitespaces) : "```"
-    return (lines[..<fences[0]].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), source.text, missed, last == "```" ? nil : String(last.dropFirst(3)))
+    // A page the script no longer names is gone. The ones that were brought in name each other.
+    if !source.isWeb { source.pages = source.pages.filter { source.script.contains($0.key) } }
+    let cut = blocks.last.flatMap { $0.end == nil && !$0.label.isEmpty ? $0.label : nil }
+    return (lines[..<(blocks.first?.start ?? 0)].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), source.text, missed, cut)
   }
 }

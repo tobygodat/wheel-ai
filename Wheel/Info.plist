@@ -20,6 +20,19 @@
 				<string>com.tobygodat.wheel.app</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Web page or zip</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.html</string>
+				<string>public.zip-archive</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
@@ -61,8 +74,12 @@
 	<array>
 		<string>_wheelai._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>So you can take a photo when an app asks you for one.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>So you can use an app together with people near you.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>So a video you take for an app has sound.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

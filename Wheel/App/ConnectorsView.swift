@@ -162,6 +162,8 @@ struct PermissionsView: View {
   }
 
   private func words(_ permission: String) -> (String, String) {
+    if permission == AppRecord.agent { return ("Your agent", "Ask it things") }
+    if let place = AppRecord.opened(permission) { return (place, "Open links") }
     if let id = AppRecord.app(permission) { return (library[id]?.name ?? "A deleted app", "Read what it has saved") }
     let parts = permission.split(separator: "/", maxSplits: 1).map(String.init)
     if parts.count == 2 { return (connectors.name(parts[0]) ?? parts[0], connectors[parts[0]]?.tools.first { $0.name == parts[1] }?.title ?? parts[1]) }

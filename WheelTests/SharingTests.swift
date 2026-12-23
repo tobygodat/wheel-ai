@@ -24,6 +24,8 @@ struct SendingTests {
     // Whatever is added to it one day shouldn't be what was saved.
     guard case .object(let fields) = try JSONDecoder().decode(JSON.self, from: data) else { Issue.record("not an object"); return }
     #expect(Set(fields.keys) == ["format", "name", "symbol", "color", "code", "arrangement", "choice", "pot"] && fields["code"]?.string == counter)
+    // Only an app with pictures in it needs a newer wheel.ai to open it.
+    #expect(fields["format"] == .number(1))
 
     let theirs = library(), id = try await theirs.install(try Parcel(data)), app = try #require(theirs[id])
     #expect(id != "a" && app.name == "Tally" && app.color == "orange" && app.icon == .pot && app.pot == Pot.thrown(1) && app.arrangement?.parts["Add"]?.size == 2)
@@ -34,7 +36,7 @@ struct SendingTests {
   @Test func whatIsNotAnAppIsTurnedAway() async throws {
     func problem(_ text: String) -> String? { do { _ = try Parcel(Data(text.utf8)); return nil } catch { return error.localizedDescription } }
     #expect(problem("hello") == "There's no app in that file.")
-    #expect(problem(#"{"format":2,"what":"else"}"#)?.contains("newer wheel.ai") == true)
+    #expect(problem(#"{"format":3,"what":"else"}"#)?.contains("newer wheel.ai") == true)
     #expect(problem(#"{"format":1,"name":"A","symbol":"","color":"","code":"nothing"}"#) == "There's no app in that file.")
     #expect(problem(String(repeating: "a", count: Parcel.limit + 1)) == "That app is too big to open.")
 

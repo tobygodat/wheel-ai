@@ -133,7 +133,7 @@ struct NeighborTests {
     let loader = MiniApp(code: both, state: nil, tint: .blue, allowed: ["example.com"], neighbor: { $0 == "aaaa" ? other : nil })
     loader.send(try #require(loader.tree).button("Read"), "tap")
     try await until { loader.question != nil }
-    #expect(loader.question?.message.contains("loads from example.com") == true)
+    #expect(loader.question?.message.contains("connects to example.com") == true)
   }
 }
 

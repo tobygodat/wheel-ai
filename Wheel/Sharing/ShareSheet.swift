@@ -17,15 +17,17 @@ struct ShareSheet: View {
 
   private var choices: some View {
       List {
+        let canShare = library.canShare(app.id)
         Section {
-          Button { library.share(app.id) } label: { Choice(title: "Use it together", detail: "Everyone near you sees the same thing and can change it.", symbol: "person.2") }
+          Button { library.share(app.id) } label: { Choice(title: "Use it together", detail: "Everyone near you sees the same thing and can change it.", symbol: "person.2") }.disabled(!canShare)
         } footer: {
           let sources = library.sources(of: app.id)
-          if !sources.isEmpty { Text("\(app.name) has read from \(sources.formatted()). Whoever joins sees what it saved from there.") }
+          if !canShare { Text("\(app.name) was made for the web, and those can't be used together yet.") }
+          else if !sources.isEmpty { Text("\(app.name) has read from \(sources.formatted()). Whoever joins sees what it saved from there.") }
         }
         Section {
           SendLink(app: app) { Choice(title: "Send a copy", detail: "They get their own, with nothing saved in it.", symbol: "square.and.arrow.up") }
-        } footer: { Text("They need wheel.ai to open it. Names and places you mentioned when you asked for this app can be part of it.") }
+        } footer: { Text("They need wheel.ai to open it. " + (canShare ? "Names and places you mentioned when you asked for this app can be part of it." : "Anything written in its pages goes along.")) }
       }
       .navigationTitle("Share \(app.name)").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
@@ -191,7 +193,7 @@ struct ArrivalSheet: View {
         IconArt(symbol: UIImage(systemName: parcel.symbol) == nil ? "app.dashed" : parcel.symbol, tint: Palette.tint(parcel.color) ?? .gray, choice: parcel.choice ?? .original, picture: picture)
           .frame(width: 84, height: 84).clipShape(.rect(cornerRadius: 19, style: .continuous)).accessibilityHidden(true)
         Text(parcel.name).font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 14)
-        Text("Someone made this in wheel.ai. You get your own, with nothing saved in it yet, and it asks before it uses anything of yours.")
+        Text("Someone sent you this from wheel.ai. You get your own, with nothing saved in it yet, and it asks before it uses anything of yours.")
           .foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 8)
         Spacer(minLength: 20)
         if let problem { Text(problem).font(.subheadline).foregroundStyle(.red).multilineTextAlignment(.center).padding(.bottom, 12) }

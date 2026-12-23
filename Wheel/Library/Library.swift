@@ -90,7 +90,10 @@ import SwiftUI
   @ObservationIgnored private let reminders: Reminders?
   private let log = Logger(subsystem: "com.tobygodat.wheel", category: "library")
 
-  init(root: URL = URL.applicationSupportDirectory.appending(path: "Apps"), connectors: Connectors? = nil, reminders: Reminders? = nil) {
+  @ObservationIgnored private let agent: () -> (any Agent)?
+
+  init(root: URL = URL.applicationSupportDirectory.appending(path: "Apps"), connectors: Connectors? = nil, reminders: Reminders? = nil, agent: @escaping () -> (any Agent)? = { nil }) {
+    self.agent = agent
     self.root = root
     self.connectors = connectors
     self.reminders = reminders
@@ -142,7 +145,8 @@ import SwiftUI
     job.bench.asks = jobs[id]?.bench.asks ?? []
     (job.view, job.restarts) = (view, restarts)
     let readers = apps.filter { $0.allowed.contains(AppRecord.reading(id)) }.map(\.name)
-    start(job, Maker.Job(request: request, code: code, state: state(id), isPrivate: isPrivate(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: arranged?.brief, view: view, readers: readers), agent)
+    start(job, Maker.Job(request: request, code: code, state: state(id), isPrivate: isPrivate(id), problem: problem, earlier: app.lineage.map(\.request).suffix(8), arranged: arranged?.brief, view: view,
+                         flaws: app.flaws ?? [], faults: running[id]?.faults ?? [], readers: readers), agent)
   }
 
   /// True if the app has read from a service the agent isn't allowed to look at, or one that's gone.
@@ -307,10 +311,31 @@ import SwiftUI
     }
   }
 
+  // MARK: Bringing in
+
+  /// Puts in an app somebody made elsewhere, or a newer version of one. Returns its id.
+  func bring(_ brought: Importer.Brought, named file: String, over old: String? = nil) throws -> String {
+    let id = old ?? Self.newID()
+    if old != nil { cancel(id); forget(id) }
+    try add(brought.made, to: id, request: file.isEmpty ? "Pasted in" : "Brought in \(file)")
+    return id
+  }
+
+  /// Takes back what the person allowed, because that was for the code it had until now.
+  private func forget(_ id: String) {
+    guard var app = self[id] else { return }
+    app.used = app.sources
+    for permission in app.allowed { running[id]?.revoke(permission) }
+    (app.allowed, app.reminding, app.reminders) = ([], nil, nil)
+    save(app)
+    reminders?.sync(apps)
+  }
+
   /// `gently` leaves an open app as it is until the person wants the new version.
   func add(_ made: Maker.Made, to id: String, request: String, gently: Bool = false) throws {
     let app = try write(made, to: id, request: request, after: gently ? jobs[id]?.taken : nil), code = code(id, app.current) ?? ""
     save(app)
+    if app.seat != nil, Source(code).isWeb { unshare(id) }
     if let open = running[id] {
       let dress = { [weak self] in
         guard let app = self?[id], let open = self?.running[id] else { return }
@@ -337,6 +362,7 @@ import SwiftUI
     }
     app.arrangement?.forget(resets)
     dress(&app, in: made.checked)
+    note(made.checked.problems, in: code, &app)
     try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
     try Data(code.utf8).write(to: folder(id).appending(path: "v\(app.current).js"), options: .atomic)
     if let pot = bench?.pot {
@@ -350,16 +376,23 @@ import SwiftUI
     guard var app = self[id], let code = code(id, version) else { return }
     // Touch-ups to a version they're leaving aren't wanted any more.
     if let job = jobs[id], job.isExtra, version != job.landed, job.bench.asks.isEmpty { cancel(id) }
+    // What they allowed was for the page that was there.
+    let isWeb = Source(code).isWeb, changes = isWeb || self.code(id, app.current).map { Source($0).isWeb } == true
     app.current = version
     save(app)
+    if changes { forget(id) }
+    if isWeb, app.seat != nil { unshare(id) }
     running[id]?.replace(code: code)
     let checked = await Checker.check(code: code, state: nil, alone: true)
     // Keep any icon or other edits made while this version was being checked.
     guard var app = self[id], app.current == version else { return }
     dress(&app, in: checked)
+    note(checked.problems, in: code, &app)
     save(app)
     running[id]?.tint = app.tint
   }
+
+  private func note(_ flaws: [String], in code: String, _ app: inout AppRecord) { app.flaws = flaws.isEmpty || !Source(code).isWeb ? nil : flaws }
 
   private func dress(_ app: inout AppRecord, in checked: Checked) {
     if !checked.name.isEmpty { app.name = app.arrangement?.name?.over(checked.name) ?? checked.name }
@@ -379,6 +412,7 @@ import SwiftUI
   /// Adds an app from someone else as a new one, if it opens here, and returns its id. It starts with no permissions, and
   /// with no data unless it's one to use together.
   func install(_ parcel: Parcel, state: String? = nil, seat: Seat? = nil, isPrivate: Bool = false) async throws -> String {
+    try await Self.unpack(parcel)
     let checked = await Checker.check(code: parcel.code, state: nil, alone: true)
     try Task.checkCancellation()
     guard !checked.name.isEmpty else { throw Problem(message: "This app doesn't open. Ask whoever sent it for a newer copy.") }
@@ -397,11 +431,22 @@ import SwiftUI
     return id
   }
 
+  /// One that was made for the web also gets the libraries it names now, so it works later with no connection.
+  @concurrent private static func unpack(_ parcel: Parcel) async throws {
+    let source = Source(parcel.code)
+    guard source.isWeb else { return }
+    try parcel.unpack()
+    guard await Importer.gather(source, progress: { _, _ in }) else { throw Problem(message: "It uses code from the web, and there's no connection. Try again when you're online.") }
+  }
+
   // MARK: Together
+
+  /// False for one that was made for the web. Its page has its own copy of what's saved, and wouldn't hear about anyone else's changes.
+  func canShare(_ id: String) -> Bool { self[id].flatMap { code(id, $0.current) }.map { !Source($0).isWeb } ?? false }
 
   /// Lets other phones use this app with this one while both have it open. Returns what they need to join.
   func share(_ id: String) {
-    guard var app = self[id], app.seat == nil else { return }
+    guard var app = self[id], app.seat == nil, canShare(id) else { return }
     app.seat = .new()
     save(app)
     gather(id)
@@ -424,6 +469,7 @@ import SwiftUI
     line.send(.hello(name: nil, code: nil))
     for await case .now(let parcel?, let state, _, _, let isPrivate) in line.inbox {
       guard parcel.format <= Parcel.latest else { throw Problem(message: "The other phone has a newer wheel.ai. Update yours to join.") }
+      guard !Source(parcel.code).isWeb else { throw Problem(message: "That app can't be used together.") }
       arrived()
       return try await install(parcel.clean, state: state, seat: invite.seat, isPrivate: isPrivate)
     }
@@ -459,12 +505,9 @@ import SwiftUI
 
   /// Takes the code the host has now. What the person allowed was for the code before it.
   private func follow(_ parcel: Parcel, for id: String) {
-    guard self[id] != nil, var app = try? write(.init(code: parcel.code, note: "", checked: Checked(name: parcel.name, symbol: parcel.symbol, color: parcel.color)), to: id, request: "Changed on the phone that shares it") else { return }
-    app.used = app.sources
-    for permission in app.allowed { running[id]?.revoke(permission) }
-    (app.allowed, app.reminding, app.reminders) = ([], nil, nil)
+    guard self[id] != nil, !Source(parcel.code).isWeb, let app = try? write(.init(code: parcel.code, note: "", checked: Checked(name: parcel.name, symbol: parcel.symbol, color: parcel.color)), to: id, request: "Changed on the phone that shares it") else { return }
     save(app)
-    reminders?.sync(apps)
+    forget(id)
     running[id]?.tint = app.tint
     running[id]?.replace(code: parcel.code, now: true)
   }
@@ -553,7 +596,7 @@ import SwiftUI
     if record.pot != nil, record.fired != record.color { fire(&record); save(record) }
     let visit = UUID()
     visits[id] = visit
-    let app = MiniApp(code: code, state: state(id), tint: record.tint, me: me(id), allowed: record.allowed, connectors: connectors, arrangement: record.arrangement ?? .init(), save: { [weak self] state, glance in
+    let app = MiniApp(code: code, state: state(id), tint: record.tint, me: me(id), allowed: record.allowed, used: record.sources, connectors: connectors, arrangement: record.arrangement ?? .init(), save: { [weak self] state, glance in
       // Something the app was still loading when it closed can finish later, but not over a newer visit's data.
       guard let self, self[id] != nil, visits[id] == visit else { return }
       if let state { try? Data(state.utf8).write(to: folder(id).appending(path: "state.json"), options: .atomic) }
@@ -567,7 +610,11 @@ import SwiftUI
       guard let self, self[id] != nil, visits[id] == visit else { return false }
       note(list, for: id)
       return self[id]?.reminding == nil && !list.isEmpty
-    }, reminding: { [weak self] yes in Task { await self?.remind(yes, for: id) } }, neighbor: { [weak self] in $0 == id ? nil : self?.neighbor($0) })
+    }, reminding: { [weak self] yes in Task { await self?.remind(yes, for: id) } }, neighbor: { [weak self] in $0 == id ? nil : self?.neighbor($0) }, agent: { [weak self] in
+      // The page puts its own questions together, so they could have anything in them that the app has read.
+      if self?.isPrivate(id) == true { throw Refusal(code: "not_granted", message: "This app has data from a service your agent isn't allowed to see.") }
+      return self?.agent()
+    })
     running[id] = app
     gather(id)
     return app
@@ -640,6 +687,8 @@ import SwiftUI
     apps.removeAll { $0.id == id }
     reminders?.sync(apps)
     try? FileManager.default.removeItem(at: folder(id))
+    let left = apps.flatMap { app in app.versions.compactMap { code(app.id, $0.id) } }.filter { $0.contains("@@") || $0.contains("```assets") }
+    Task { await Cellar.sweep(keeping: left) }
   }
 
   func code(_ id: String, _ version: Int) -> String? { try? String(contentsOf: folder(id).appending(path: "v\(version).js"), encoding: .utf8) }

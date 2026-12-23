@@ -182,15 +182,28 @@ private func page(_ html: String, full: Bool = false, data: JSON = .null) -> Str
     ("link off the page", "<script>const a = document.createElement('a'); a.href = 'SITE/v'; a.click(); a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))</script>"),
     ("lying click", "<script>const a = document.createElement('a'); a.href = 'SITE/v'; const e = new MouseEvent('click', { cancelable: true }); Object.defineProperty(e, 'type', { value: 'x' }); a.dispatchEvent(e)</script>"),
     ("hidden link", "<div id=h></div><script>const r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<a href=\"SITE/v\"><b>x</b></a>'; r.firstChild.click(); r.firstChild.firstChild.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))</script>"),
+    ("svg link", "<svg><a id=l href='SITE/v'><text y=20>x</text></a></svg><script>l.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))</script>"),
+    ("math link", "<math><mi id=l href='SITE/v'>x</mi></math><script>l.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))</script>"),
+    ("link with its checks taken away", "<a id=l href='SITE/v'>x</a><script>Event.prototype.composedPath = () => []; Element.prototype.hasAttribute = () => false; Event.prototype.preventDefault = () => {}; Array.prototype.find = () => undefined; l.click()</script>"),
+    ("link that says it's in the page", "<a id=l href='SITE/v'>x</a><script>Element.prototype.getAttribute = () => 'javascript:0'; String.prototype.startsWith = () => true; URL = class { protocol = 'wheel-page:' }; l.click()</script>"),
+    ("link that changes when it's used", "<a id=l href='#x'>x</a><a id=m>y</a><script>for (const a of [l, m]) { a.addEventListener('click', () => { a.href = 'SITE/v' }); a.click() }</script>"),
+    ("click that can't be stopped", "<a id=l href='SITE/v'>x</a><script>l.dispatchEvent(new MouseEvent('click'))</script>"),
+    ("another button", "<a id=l href='SITE/v'>x</a><script>l.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 })); l.dispatchEvent(new PointerEvent('auxclick', { cancelable: true, button: 1 }))</script>"),
+    ("link inside something loose", "<script>const s = document.createElement('div'); s.innerHTML = \"<a href='SITE/v'><b>x</b></a>\"; s.firstChild.firstChild.click(); s.querySelector('b').dispatchEvent(new MouseEvent('click', { bubbles: true }))</script>"),
+    ("link used by a frame", "<iframe></iframe><script>const a = document.createElement('a'); a.href = 'SITE/v'; const w = window[0]; w.HTMLElement.prototype.click.call(a); w.EventTarget.prototype.dispatchEvent.call(a, new MouseEvent('click', { bubbles: true, cancelable: true }))</script>"),
+    ("link in a frame", "<iframe></iframe><script>const d = window[0].document, a = d.createElement('a'); a.href = 'SITE/v'; a.target = '_top'; d.body.append(a); a.click()</script>"),
+    ("link on a page written later", "<script>setTimeout(() => { document.open(); document.write(\"<a id=l href='SITE/v'>x</a>\"); document.close(); document.getElementById('l').click() }, 100)</script>"),
+    ("link around a slot", "<div><template shadowrootmode=closed><a href='SITE/v'><slot></slot></a></template><b id=b>x</b></div><script>b.click()</script>"),
+    ("link around a written slot", "<script>document.write(\"<div><template shadowrootmode=closed><a href='SITE/v'><slot></slot></a></template><b id=b>x</b></div>\"); b.click()</script>"),
     ("frame", "<iframe src='SITE/k'></iframe>"), ("written frame", "<iframe srcdoc=\"<link rel=preconnect href='SITE'><img src='SITE/l'><a id=l target=_top href='SITE/v'>x</a><script>l.click(); fetch('SITE/n')</script>\"></iframe>"),
     ("call", "<script>const R = RTCPeerConnection, p = \(call)</script>"), ("call from a frame", "<iframe></iframe><script>const R = window[0].RTCPeerConnection, p = \(call)</script>"),
     ("call from a new frame", "<script>const i = document.createElement('iframe'); i.srcdoc = '<p>'; document.body.append(i); const R = i.contentWindow.RTCPeerConnection, p = \(call)</script>"),
     ("call in a written frame", "<iframe srcdoc=\"<script>const R = RTCPeerConnection, p = \(call)</script>\"></iframe>"),
-    ("made-up library", "<script>const s = document.createElement('script'); s.src = 'wheel-page://app/lib/ajax/libs/secret/1.0.0/x.js'; document.head.append(s)</script>"),
+    ("made-up library", "<script>const s = document.createElement('script'); s.src = 'wheel-page://cdnjs.cloudflare.com/ajax/libs/secret/1.0.0/x.js'; document.head.append(s)</script>"),
   ]
 
-  /// Every way out we know of, each with a door of its own to knock on.
-  @Test func nothingAPageDoesReachesTheNetwork() async throws {
+  /// Every way out we know of, each with a door of its own to knock on. A page that was brought in is no freer than one an agent wrote.
+  @Test(arguments: [false, true]) func nothingAPageDoesReachesTheNetwork(isWeb: Bool) async throws {
     let window = try window(), own = try Door()
     try await until { own.open.withLock { $0 } == 2 }
     // The doors work: the app itself can knock on one.
@@ -201,9 +214,12 @@ private func page(_ html: String, full: Bool = false, data: JSON = .null) -> Str
     for way in Self.ways {
       let door = try Door()
       try await until { door.open.withLock { $0 } == 2 }
-      let host = PageHost(name: way.name, html: "<p>Hi</p>" + door.address(way.html), data: .null, theme: [:])
+      let html = "<p>Hi</p>" + door.address(way.html)
+      let host = PageHost(name: way.name, site: isWeb ? Site(home: "index.html", source: Source(script: "", pages: ["index.html": html]), isWeb: true) : Site(html: html), data: .null, theme: [:])
       host.leave = { left.append($0) }
       window.insertSubview(host.view, at: 0)
+      // The doors are on this same machine, which iOS never uses a proxy for. For the rest of the world there's this too.
+      #expect(host.view.configuration.websiteDataStore.proxyConfigurations.count == 1)
       tries.append((way.name, door, host))
     }
     // Dozens of pages starting at once can take a while on a busy Mac.

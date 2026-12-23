@@ -243,6 +243,7 @@ extension Library.Job {
   var words: String {
     let now = progress
     if now.looking { return "Looking at your data" }
+    if now.reading { return "Reading the code" }
     switch now.sitting {
     case .posing: return "Taking pictures of it"
     case .judging: return "Looking it over"

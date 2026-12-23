@@ -37,6 +37,7 @@ nonisolated enum JSON: Codable, Hashable, Sendable {
   }
   var number: Double? { switch self { case .number(let v): v; case .string(let v): Double(v); default: nil } }
   var bool: Bool? { switch self { case .bool(let v): v; case .number(let v): v != 0; default: nil } }
+  var fields: [String: JSON] { if case .object(let v) = self { v } else { [:] } }
   var array: [JSON]? { if case .array(let v) = self { v } else { nil } }
 
   /// The same shape with nothing in it: one of each list, no words or numbers, and no names that aren't in the code.
@@ -45,16 +46,22 @@ nonisolated enum JSON: Codable, Hashable, Sendable {
     case .null: .null
     case .bool: .bool(false)
     case .number: .number(0)
-    case .string: .string("")
+    case .string: .string(inside?.blank(in: code).text ?? "")
     case .array(let v): .array(v.prefix(1).map { $0.blank(in: code) })
     case .object(let v): .object(Dictionary(v.map { (code.contains($0) ? $0 : "…", $1.blank(in: code)) }) { first, _ in first })
     }
   }
 
+  /// Web pages keep what they save as JSON inside a piece of text.
+  private var inside: JSON? {
+    guard case .string(let v) = self, v.hasPrefix("{") || v.hasPrefix("[") else { return nil }
+    return try? JSONDecoder().decode(JSON.self, from: Data(v.utf8))
+  }
+
   /// Every word in it, names included.
   var words: Set<String> {
     switch self {
-    case .string(let v): [v]
+    case .string(let v): (inside?.words ?? []).union([v])
     case .array(let v): Set(v.flatMap(\.words))
     case .object(let v): Set(v.keys).union(v.values.flatMap(\.words))
     default: []
