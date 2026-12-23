@@ -8,8 +8,8 @@ enum PageCheck {
   /// What the clock and the home indicator cover on it, and any buttons at the top.
   fileprivate static func covered(bar: Bool) -> UIEdgeInsets { UIEdgeInsets(top: bar ? 116 : 62, left: 0, bottom: 34, right: 0) }
 
-  /// `engine` has just been rehearsed and knows its way back to each of these pages.
-  static func problems(_ found: [Rehearsal.Page], code: String, engine: Engine, answer: () throws -> Void) async -> [String] {
+  /// `engine` has just been rehearsed and knows its way back to each of these pages. `sent` gets what they send it.
+  static func problems(_ found: [Rehearsal.Page], code: String, engine: Engine, sent: inout [Touch], answer: () throws -> Void) async -> [String] {
     let source = Source(code), theme = (try? Theme(engine.info()["theme"])) ?? Theme(), end = ContinuousClock.now + .seconds(source.isWeb ? 20 : 6)
     // What's been used on each page, so seeing it again with other data only means trying what's new.
     var problems: [String] = [], tried: [String: [String]] = [:]
@@ -22,14 +22,14 @@ enum PageCheck {
       guard source.pages[page.name] != nil, ContinuousClock.now < end, UIApplication.shared.applicationState != .background else { continue }
       do {
         guard let screen = try engine.visit(place).holding(page.id) else { continue }
-        let found = try await attempt(page, source, screen.node, covered: screen.covered, theme, engine, in: window, tried: &tried[page.name, default: []], until: end, answer)
+        let found = try await attempt(page, source, screen.node, covered: screen.covered, theme, engine, in: window, tried: &tried[page.name, default: []], sent: &sent, until: end, answer)
         problems += found.map { $0.hasPrefix("In ") ? $0 : "In the page \"\(page.name)\": \($0)" }
       } catch { problems.append("Showing the page \"\(page.name)\": \(error.localizedDescription)") }
     }
     return problems
   }
 
-  private static func attempt(_ page: Rehearsal.Page, _ source: Source, _ node: Node, covered: UIEdgeInsets?, _ theme: Theme, _ engine: Engine, in window: UIWindow, tried: inout [String], until limit: ContinuousClock.Instant, _ answer: () throws -> Void) async throws -> [String] {
+  private static func attempt(_ page: Rehearsal.Page, _ source: Source, _ node: Node, covered: UIEdgeInsets?, _ theme: Theme, _ engine: Engine, in window: UIWindow, tried: inout [String], sent: inout [Touch], until limit: ContinuousClock.Instant, _ answer: () throws -> Void) async throws -> [String] {
     var problems: [String] = [], doing = "", inbox: [(name: String, value: JSON)] = [], node = node
     func note(_ text: String) { let text = doing.isEmpty ? text : "After using \"\(doing)\": \(text)"; if !problems.contains(text) { problems.append(text) } }
     let isWeb = source.isWeb && node.flag("web"), site = isWeb ? Site(home: page.name, source: source, isWeb: true) : Site(html: source.pages[page.name] ?? "")
@@ -90,6 +90,8 @@ enum PageCheck {
       try await Task.sleep(for: .milliseconds(40))
       for message in inbox {
         guard node.handles(message.name) else { note("It sent \"\(message.name)\", but Page(\"\(page.name)\") has no \(message.name) handler."); continue }
+        // A few of each kind will do.
+        if sent.count(where: { $0.page == page.name && $0.event == message.name }) < 4 { sent.append(Touch(page: page.name, event: message.name, value: message.value, data: node["data"] ?? .null)) }
         do {
           var commit = try engine.call(node.id + ":" + message.name, message.value)
           if let slip = commit.problem { throw slip.problem }

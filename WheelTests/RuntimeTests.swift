@@ -301,8 +301,161 @@ struct RuntimeTests {
     #expect(ContinuousClock.now - started < .seconds(4))
   }
 
+  /// Each works on the first try and goes wrong later.
+  @Test(arguments: [
+    ("the next day", "appear(s) { if (!s.log.length) s.log.push({ day: day(), n: 0 }) },", #"Text(s.log.find((x) => x.day === day()).n)"#, "undefined is not an object"),
+    ("after agreeing", "", #"Button("Clear", () => confirm({ title: "Clear?" }, () => { missing.thing() }))"#, #"Agree to "Clear?""#),
+    ("when a timer goes off", "", #"Button("Start", () => { after(30, () => { missing.thing() }) })"#, "A timer"),
+    ("when a connection drops", "", #"Button("Load", async () => { s.log = await get("https://example.com") })"#, "The connection dropped"),
+    ("once it's reopened", "", #"[Button("Log", () => { s.log.push(new Date()) }), Section(s.log.map((x) => Row(x.toLocaleDateString())))]"#, "s.log[] is a"),
+    ("with an empty field", "", #"[TextField("Cost", { bind: [ui, "cost"], keyboard: "decimal" }), Text(parseFloat(ui.cost) * 2)]"#, "NaN"),
+  ]) func aMonthFinds(time: String, more: String, children: String, clue: String) async {
+    let checked = await Checker.check(code: """
+    app({ name: "A", icon: { symbol: "plus" }, state: { log: [] }, ui: { cost: "1" }, \(more) view: (s, ui) => Screen("A", \(children)) })
+    """, state: nil)
+    #expect(checked.problems.contains { $0.contains(clue) }, "\(time): \(checked.problems)")
+  }
+
+  /// A page sends the same things all month, but about what it's showing by then.
+  @Test func aMonthUsesThePagesToo() async {
+    let code = { (more: String) in Source(script: """
+    app({ name: "A", icon: { symbol: "plus" }, state: { items: [{ id: "one", n: 0 }, { id: "two", n: 0 }], taken: 0 }, view: (s) => Screen("A",
+      Page("P", { data: { items: s.items }, take({ id }) { const x = s.items.find((x) => x.id === id); x.n++; s.taken++; \(more) } }),
+      Button("Swap", () => { s.items = s.items.map(() => ({ id: uid(), n: 0 })); }), Button("Fewer", () => { if (s.items.length > 1) s.items.pop(); })) })
+    """, pages: ["P": """
+    <div id="all" style="height:120px"></div>
+    <script>wheel.show((data) => { all.innerHTML = data.items.map((x) => `<button style="width:80px;height:50px" onclick="wheel.send('take', { id: '${x.id}' })">Take</button>`).join(""); });</script>
+    """]).text }
+    let fine = await Checker.check(code: code(""), state: nil)
+    #expect(fine.problems == [] && fine.doubts == [] && fine.sent.map(\.event).contains("take"))
+    // What the page would send by now is a guess, so it's only asked about.
+    let broken = await Checker.check(code: code("if (s.taken > 5) missing.thing();"), state: nil)
+    #expect(broken.problems == [] && broken.doubts.contains { $0.contains(#""take" from the page "P""#) })
+  }
+
+  /// `migrate` runs every time an app opens, so it also gets data it has already moved.
+  @Test func aMonthRunsMigrateTwice() async {
+    let code = { (test: String) in #"app({ name: "A", icon: { symbol: "plus" }, state: { items: [] }, migrate(s) { s.items = s.items.map((x) => (\#(test) ? { name: x } : x)); return s }, view: (s) => Screen("A", s.items.map((x) => Text(JSON.stringify(x)))) })"# }
+    #expect(await Checker.check(code: code("true"), state: #"{"items":["a"]}"#).problems.contains { $0.hasPrefix("migrate changes data that is already in the new shape") })
+    #expect(await Checker.check(code: code(#"typeof x === "string""#), state: #"{"items":["a"]}"#).problems == [])
+  }
+
+  /// Someone looking at "Loading…" for good can't tell that anything went wrong.
+  @Test func aMonthNoticesAScreenThatWaitsForever() async {
+    let code = { (after: String) in #"app({ name: "A", icon: { symbol: "plus" }, state: { n: 0 }, ui: { busy: false, bad: false }, view: (s, ui) => Screen("A", Text(ui.busy ? "Loading…" : ui.bad ? "Couldn't load that." : String(s.n)), Button("Load", async () => { ui.busy = true; ui.bad = false; try { s.n = await get("https://example.com"); ui.busy = false } catch { \#(after) } })) })"# }
+    #expect(await Checker.check(code: code(""), state: nil).doubts.contains { $0.contains("the screen stays as it was while it waited") })
+    let fine = await Checker.check(code: code("ui.busy = false; ui.bad = true"), state: nil)
+    #expect(fine.problems == [] && fine.doubts == [])
+  }
+
+  /// Nothing is wrong with any of these. Each does something the month could easily get wrong itself.
+  @Test(arguments: [
+    ("a form that changes as it's filled in", #"""
+    const KINDS = { food: "fork.knife", rent: "house" };
+    app({ name: "A", icon: { symbol: "plus" }, state: { items: [] }, ui: { name: "", note: "", kind: "food" }, view: (s, ui) => Screen("A", [
+      TextField("Name", { bind: [ui, "name"] }), !ui.name && Text("Give it a name first"), TextField("Note", { bind: [ui, "note"] }),
+      Picker("Kind", { bind: [ui, "kind"], options: Object.keys(KINDS) }), Text(KINDS[ui.kind].split(".")[0]),
+      Button("Add", { disabled: !ui.name }, () => { s.items.push({ id: uid(), name: ui.name, note: ui.note }); ui.name = ""; ui.note = ""; }),
+      Section(s.items.map((x) => Row(x.name, { id: x.id, detail: x.note }))) ]) })
+    """#),
+    ("a small canvas", #"""
+    app({ name: "A", icon: { symbol: "plus" }, state: { board: [["", ""], ["", ""]] }, view: (s) => Screen("A", Canvas({ width: 160, height: 160,
+      draw(c) { s.board.forEach((row, r) => row.forEach((x, i) => { c.rect(i * 80, r * 80, 76, 76, { fill: x ? "blue" : "gray/15" }); })); },
+      tap(p) { s.board[Math.floor(p.y / 80)][Math.floor(p.x / 80)] = "X"; } })) })
+    """#),
+    ("a sheet on a sheet", #"""
+    app({ name: "A", icon: { symbol: "plus" }, state: { trips: [{ id: "a", name: "Rome", bags: [{ id: "b", name: "Blue" }] }] }, ui: { trip: null, bag: null }, view: (s, ui) => Screen("A", [
+      Section(s.trips.map((t) => Row(t.name, { id: t.id }, () => { ui.trip = t.id; }))),
+      Sheet({ open: !!ui.trip, close: () => { ui.trip = null; } }, () => { const t = s.trips.find((x) => x.id === ui.trip); return Screen(t.name, [
+        Section(t.bags.map((b) => Row(b.name, { id: b.id }, () => { ui.bag = b.id; }))), Button("Empty it", () => { t.bags = []; }),
+        Sheet({ open: !!ui.bag, close: () => { ui.bag = null; } }, () => { const b = t.bags.find((x) => x.id === ui.bag); return Screen(b.name, TextField("Name", { bind: [b, "name"] })); }) ]); }) ]) })
+    """#),
+    ("a picker of ids and a time of day", #"""
+    app({ name: "A", icon: { symbol: "plus" }, state: { lists: [{ id: "a", name: "Home" }, { id: "b", name: "Work" }], at: "a", mood: 0.5 }, ui: { time: now() }, view: (s, ui) => Screen("A", [
+      Picker("List", { bind: [s, "at"], options: s.lists.map((l) => ({ id: l.id, text: l.name })) }), Text(s.lists.find((l) => l.id === s.at).name),
+      DatePicker("Starts", { bind: [ui, "time"], show: "time" }), Text(["Night", "Morning", "Afternoon", "Evening"].map((name) => ({ name }))[Math.floor((ui.time - new Date().setHours(0, 0, 0, 0)) / 216e5)].name),
+      Slider({ bind: [s, "mood"] }), Text(["Low", "Fine", "Great"].map((name) => ({ name }))[Math.round(s.mood * 2)].name) ]) })
+    """#),
+    ("a round kept outside the data", #"""
+    let round = null;
+    app({ name: "A", icon: { symbol: "plus" }, state: { best: 0 }, ui: { level: null }, view: (s, ui) => Screen("A", [
+      Text(round ? `Level ${ui.level}` : "Ready"), Button("Play", { disabled: !!round }, () => { round = { left: 3 }; ui.level = 1; }),
+      Button("Hit", { disabled: !round }, () => { ui.level += 1; if (--round.left === 0) { s.best = Math.max(s.best, ui.level); round = null; } }) ]) })
+    """#),
+    ("a board where a square can't be taken twice", #"""
+    app({ name: "A", icon: { symbol: "plus" }, state: { board: Array(9).fill(""), turn: "X" }, view: (s) => Screen("A", [
+      Grid(s.board.map((x, i) => Button(x || "–", { id: i }, () => { if (s.board[i]) return; s.board[i] = s.turn; s.turn = s.turn === "X" ? "O" : "X"; }))),
+      Button("New game", () => { s.board = Array(9).fill(""); }) ]) })
+    """#),
+    ("two things to note down, one letter apart", #"""
+    const FIELDS = [["weight", "Weight"], ["height", "Height"]];
+    app({ name: "A", icon: { symbol: "plus" }, state: { visits: [] }, ui: { weight: "", height: "" }, view: (s, ui) => Screen("A", [
+      FIELDS.map(([key, name]) => TextField(name, { bind: [ui, key], keyboard: "decimal" })),
+      Button("Save", { style: "main" }, () => { const visit = { id: uid() }; for (const [key] of FIELDS) if (ui[key]) visit[key] = ui[key]; s.visits.push(visit); ui.weight = ui.height = ""; }),
+      Section(s.visits.map((v) => Row(v.weight ? `Weighs ${v.weight}` : "Not weighed", { id: v.id, detail: v.height ? `${v.height} tall` : "" }))) ]) })
+    """#),
+    ("a page that offers what can be done now", Source(script: #"""
+    app({ name: "A", icon: { symbol: "plus" }, state: { sessions: [] }, view: (s) => Screen("A", Page("P", { data: { running: s.sessions.some((x) => !x.end) },
+      start() { s.sessions.push({ id: uid(), end: null }); }, stop() { s.sessions.find((x) => !x.end).end = now(); } })) })
+    """#, pages: ["P": """
+    <button id="go" style="width:120px;height:60px">Go</button>
+    <script>let on; wheel.show((data) => { on = data.running; go.textContent = on ? "Stop" : "Start"; }); go.onclick = () => wheel.send(on ? "stop" : "start");</script>
+    """]).text),
+  ]) func aMonthLeavesGoodAppsAlone(what: String, code: String) async {
+    let checked = await Checker.check(code: code, state: nil)
+    #expect(checked.problems == [] && checked.doubts == [], "\(what)")
+  }
+
+  /// An app that hangs can't be asked anything more, but what it did wrong before that still counts.
+  @Test func aMonthKeepsWhatItFoundBeforeAnAppHangs() async {
+    let found = await Month.live(code: #"app({ name: "A", icon: { symbol: "plus" }, state: { n: 0 }, view: (s) => Screen("A", Text(`${s.nope}`), Button("Add", () => { s.n += 1; if (s.n > 9) while (true) {} })) })"#, state: nil)
+    #expect(found.first?.what == "Text shows undefined" && found.last?.what.contains("stopped responding") == true && found.last?.trail.isEmpty == false)
+  }
+
+  /// An app's own names are its business.
+  @Test func anAppCanUseTheSameNamesAsTheMonth() async {
+    let checked = await Checker.check(code: #"let day = 3, page = 1, look = 2, s = 4; function turn() { return 0 } function report() { return "" } function show() {} app({ name: "A", icon: { symbol: "plus" }, state: { n: 0 }, view: (s) => Screen("A", Text(s.n + turn() + day), Button("Add", () => { s.n += 1; if (s.n > 2) missing.thing(); })) })"#, state: nil)
+    #expect(checked.problems.count == 1 && checked.problems[0].contains("missing"))
+  }
+
+  @Test(arguments: [
+    ("a misspelled name", #"Button("Add", () => { s.count = 1; s.itms = [] })"#, "s.itms"),
+    ("a button that does nothing", #"Button("Add", () => { s.items.slice() })"#, "never does anything"),
+  ]) func aMonthDoubts(what: String, child: String, clue: String) async {
+    let checked = await Checker.check(code: #"app({ name: "A", icon: { symbol: "plus" }, state: { items: [], count: 0 }, view: (s) => Screen("A", \#(child)) })"#, state: nil)
+    #expect(checked.problems == [])
+    #expect(checked.doubts.contains { $0.contains(clue) }, "\(what): \(checked.doubts)")
+  }
+
+  /// Weights are rounded each time the unit changes, so they drift.
+  @Test func aMonthFindsTheDriftInLifts() async throws {
+    #expect(await Checker.check(code: try fixture("lifts"), state: nil).doubts.contains { $0.contains(#""Switch to kilograms" and then pressing it again doesn't undo it"#) })
+    for name in fixtures where name != "lifts" { #expect(await Checker.check(code: try fixture(name), state: nil).doubts == [], "\(name)") }
+  }
+
+  @Test func anEmptyListIsNeverReordered() async {
+    let code = """
+    app({
+      name: "Plants", icon: { symbol: "leaf.fill" }, state: { plants: [] },
+      view: (s) => Screen("Plants", [
+        Button("Add", () => { s.plants.push({ id: uid(), name: "Fern" }); }),
+        Section("All", { move: ({ from, to }) => { const [p] = s.plants.splice(from, 1); s.plants.splice(to, 0, p); } },
+          s.plants.map((p) => Row(p.name, { id: p.id, remove: () => { s.plants = s.plants.filter((x) => x.id !== p.id); } }))),
+      ]),
+    })
+    """
+    let found = await Checker.check(code: code, state: nil)
+    #expect(found.problems == [] && found.doubts == [])
+  }
+
+  /// A developer's list can say "undefined" without anything being wrong.
+  @Test func aMonthTrustsThePersonsOwnWords() async {
+    let code = #"app({ name: "A", icon: { symbol: "plus" }, state: { items: [] }, view: (s) => Screen("A", Section(s.items.map((x) => Row(x, { id: x })))) })"#
+    #expect(await Checker.check(code: code, state: #"{"items":["undefined is not a function"]}"#).problems == [])
+  }
+
   @Test func appsCannotReachTheHostDirectly() async {
-    let checked = await Checker.check(code: #"app({ name: "A", icon: { symbol: "plus" }, view: () => Screen("A", Text([typeof __host, typeof __wheel, typeof fetch, typeof XMLHttpRequest].join())) })"#, state: nil)
+    let checked = await Checker.check(code: #"app({ name: "A", icon: { symbol: "plus" }, view: () => Screen("A", Text([typeof __host, typeof __wheel, typeof __month, typeof fetch].every((x) => x === "undefined") ? "Out of reach" : missing.thing())) })"#, state: nil)
     #expect(checked.problems == [])
     let app = MiniApp(code: #"app({ name: "A", view: () => Screen("A", Text([typeof __host, typeof __wheel, typeof fetch, typeof XMLHttpRequest].join())) })"#, state: nil, tint: .blue)
     #expect(app.tree?.first { $0.kind == "Text" }?.string("text") == "undefined,undefined,undefined,undefined")

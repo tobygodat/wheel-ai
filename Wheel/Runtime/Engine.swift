@@ -23,33 +23,67 @@ nonisolated struct Host: Sendable {
   var cancel: @Sendable (Int) -> Void = { _ in }
 }
 
-/// One mini app's JavaScript, on its own thread with nothing but `prelude.js` around it.
+/// JavaScript on its own thread.
 ///
 /// Calls are synchronous so a tap is on screen in the same frame. Generated code can loop forever,
 /// and iOS has no public way to stop JavaScriptCore, so the caller waits only up to a deadline and
-/// then gives up on this engine for good.
+/// then gives up on this context for good.
 ///
-/// `@unchecked Sendable`: `context`, `wheel`, `thrown` and `callbacks` are touched only on `queue`.
-nonisolated final class Engine: @unchecked Sendable {
+/// `@unchecked Sendable`: everything but `queue` and `stuck` is touched only on `queue`.
+nonisolated class Script: @unchecked Sendable {
   private let queue = DispatchQueue(label: "wheel.engine", qos: .userInteractive)
   private let stuck = Mutex(false)
-  private var context: JSContext!
-  private var wheel: JSValue!
+  private(set) var context: JSContext!
   private var thrown: Problem?
-  private var callbacks: [Int: JSValue] = [:]
-  private var nextCallback = 0
 
-  static func resource(_ name: String) -> String { try! String(contentsOf: Bundle.main.url(forResource: name, withExtension: "js")!, encoding: .utf8) }
-  static let common = resource("common")
-  static let prelude = "globalThis.__common = \(common);\n\(resource("prelude"))"
-
-  init(code: String, host: Host) throws {
+  init() throws {
     try run(within: 3) { [self] in
       context = JSContext()
       context.exceptionHandler = { [unowned self] _, error in
         guard thrown == nil, let error else { return }
         thrown = Problem(message: error.toString() ?? "Unknown error", line: Int(error.forProperty("line")?.toInt32() ?? 0))
       }
+    }
+  }
+
+  static func resource(_ name: String) -> String { try! String(contentsOf: Bundle.main.url(forResource: name, withExtension: "js")!, encoding: .utf8) }
+
+  /// True once a script has run too long. This one won't answer again.
+  var isStuck: Bool { stuck.withLock { $0 } }
+
+  static let hung = Problem(message: "The app stopped responding. Look for a loop that never ends.")
+
+  func run<T: Sendable>(within limit: Double, _ body: @escaping @Sendable () -> T) throws -> T {
+    if isStuck { throw Self.hung }
+    // Outlives this call, because a stuck script may still try to write its result later.
+    let cell = Box(nil as Result<T, Problem>?)
+    let done = DispatchSemaphore(value: 0)
+    queue.async { [self] in
+      thrown = nil
+      let value = body()
+      cell.set(thrown.map(Result.failure) ?? .success(value))
+      done.signal()
+    }
+    guard done.wait(timeout: .now() + limit) == .success, let result = cell.get() else {
+      stuck.withLock { $0 = true }
+      throw Self.hung
+    }
+    return try result.get()
+  }
+}
+
+/// One mini app's code, with nothing but `prelude.js` around it.
+nonisolated final class Engine: Script, @unchecked Sendable {
+  private var wheel: JSValue!
+  private var callbacks: [Int: JSValue] = [:]
+  private var nextCallback = 0
+
+  static let common = resource("common")
+  static let prelude = "globalThis.__common = \(common);\n\(resource("prelude"))"
+
+  init(code: String, host: Host) throws {
+    try super.init()
+    try run(within: 3) { [self] in
       install(host)
       context.evaluateScript(Self.prelude)
       wheel = context.objectForKeyedSubscript("__wheel")
@@ -57,9 +91,6 @@ nonisolated final class Engine: @unchecked Sendable {
       context.evaluateScript(Source(code).script, withSourceURL: URL(string: "app.js"))
     }
   }
-
-  /// True once a script has run too long. This engine won't answer again.
-  var isStuck: Bool { stuck.withLock { $0 } }
 
   func start(state: String?) throws -> Commit { try commit("start", [state ?? NSNull()], within: 3) }
   func redraw() throws -> Commit { try commit("render", []) }
@@ -108,25 +139,6 @@ nonisolated final class Engine: @unchecked Sendable {
   private func decode<T: Decodable>(_ text: String) throws -> T {
     do { return try JSONDecoder().decode(T.self, from: Data(text.utf8)) }
     catch { throw Problem(message: "The app returned something that can't be drawn.") }
-  }
-
-  private func run<T: Sendable>(within limit: Double, _ body: @escaping @Sendable () -> T) throws -> T {
-    let hung = Problem(message: "The app stopped responding. Look for a loop that never ends.")
-    if stuck.withLock({ $0 }) { throw hung }
-    // Outlives this call, because a stuck script may still try to write its result later.
-    let cell = Box(nil as Result<T, Problem>?)
-    let done = DispatchSemaphore(value: 0)
-    queue.async { [self] in
-      thrown = nil
-      let value = body()
-      cell.set(thrown.map(Result.failure) ?? .success(value))
-      done.signal()
-    }
-    guard done.wait(timeout: .now() + limit) == .success, let result = cell.get() else {
-      stuck.withLock { $0 = true }
-      throw hung
-    }
-    return try result.get()
   }
 
   private func keep(_ yes: JSValue?, _ no: JSValue? = nil) -> Int {

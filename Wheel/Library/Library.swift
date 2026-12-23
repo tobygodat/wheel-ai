@@ -225,6 +225,7 @@ import SwiftUI
           try await connectors?.look(service, tool, arguments, for: agent.company) ?? ""
         }
         maker.shoot = { made in await self.sit(job, made, work) }
+        maker.land = { made in await self.land(job, made) }
         maker.apps = apps.lazy.filter { $0.id != job.id }.prefix(30).compactMap { self.neighbor($0.id) }
         let made = try await maker.make(work) { progress in await self.follow(job, progress) }
         guard !Task.isCancelled else { return }
@@ -256,13 +257,19 @@ import SwiftUI
     file(job)
   }
 
-  /// Has the new version's pictures taken, looking the way it will on this phone.
-  private func sit(_ job: Job, _ made: Maker.Made, _ work: Maker.Job) async -> [Picture] {
-    guard !Task.isCancelled, jobs[job.id] === job, !work.isPrivate else { return [] }
+  /// Keeps a version that works while the agent goes over it once more.
+  private func land(_ job: Job, _ made: Maker.Made) {
+    guard !Task.isCancelled, jobs[job.id] === job else { return }
     if job.taken == nil { job.passed = made }
     if job.passedAt == nil { job.passedAt = .now }
     // Someone who asked for a change is in the app, waiting for it.
     if job.isNew { file(job) } else { take(job.id) }
+  }
+
+  /// Has the new version's pictures taken, looking the way it will on this phone.
+  private func sit(_ job: Job, _ made: Maker.Made, _ work: Maker.Job) async -> [Picture] {
+    guard !work.isPrivate, !Task.isCancelled, jobs[job.id] === job else { return [] }
+    land(job, made)
     let (code, resets) = resets(in: made, after: job.taken)
     var arrangement = (job.isNew ? job.bench.arrangement : self[job.id]?.arrangement) ?? Arrangement()
     arrangement.forget(resets)

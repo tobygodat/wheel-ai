@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 import Testing
 import UIKit
 @testable import Wheel
@@ -30,6 +31,43 @@ struct MakerTests {
     #expect(made.checked.problems == [])
     #expect(script.heard.count == 2)
     #expect(script.heard[1].last?.text.contains("nope") == true)
+  }
+
+  let switching = """
+  Lifts.
+
+  ```js
+  app({ name: "Lifts", icon: { symbol: "dumbbell" }, state: { unit: "lb", weight: 135 }, view: (s) => Screen("Lifts", Text(`${s.weight} ${s.unit}`),
+    Button(s.unit === "lb" ? "Use kilograms" : "Use pounds", () => { const to = s.unit === "lb"; s.weight = Math.round(to ? s.weight / 2.2 : s.weight * 2.2); s.unit = to ? "kg" : "lb"; })) })
+  ```
+  """
+
+  /// The app works, so the agent only gets asked, and only once. This one gets no pictures, so there is nothing to send it along with.
+  @Test func oddThingsAreAskedAboutOnce() async throws {
+    let broken = "```js\napp({ name: \"Lifts\", view: () => nope() })\n```"
+    // One that breaks it can be put right once. After that the first one stands.
+    for (answer, rounds) in [("Fine.", 2), (switching, 2), (broken, 3)] {
+      let script = Script([switching, answer, answer])
+      let landed = Mutex<[Int]>([])
+      var maker = Maker(agent: script)
+      maker.land = { [script] made in landed.withLock { $0.append(script.heard.count) } }
+      let made = try await maker.make(.init(request: "a lifting log")) { _ in }
+      // It's kept before the agent hears of it, in case iOS stops the work there.
+      #expect(landed.withLock { $0 } == [1] && script.heard.count == rounds)
+      #expect(script.heard[1].last?.text.contains("s.weight goes from 135 to 134") == true)
+      #expect(made.note == "Lifts." && made.code.contains("Use kilograms") && made.checked.problems == [])
+    }
+  }
+
+  /// What's wrong and what's odd go back together.
+  @Test func oddThingsGoAlongWithProblems() async throws {
+    let idle = good.replacing("Text(\"hi\")", with: "Button(\"Idle\", () => {})"), broken = idle.replacing("Button(\"Idle\"", with: "Button(\"Go\", () => nope()), Button(\"Idle\"")
+    let script = Script([broken, idle])
+    let made = try await Maker(agent: script).make(.init(request: "a thing")) { _ in }
+    let said = try #require(script.heard.last?.last?.text)
+    #expect(said.contains("nope") && said.contains(#"Pressing Button "Idle" never does anything"#))
+    // It has been asked by now, so this version is done.
+    #expect(script.heard.count == 2 && made.checked.problems == [] && made.checked.doubts.count == 1)
   }
 
   @Test func aQuestionIsPassedOn() async {

@@ -5,12 +5,19 @@ import UIKit
 nonisolated struct Checked: Sendable {
   var name = "", symbol = "", color = ""
   var problems: [String] = []
+  /// What looks wrong but may be meant. Worth telling the agent once.
+  var doubts: [String] = []
+  /// What its pages sent when their controls were used.
+  var sent: [Touch] = []
   /// The app as it was tried, ready to have its picture taken: the first time it's opened, and in use if there was data for that.
   var fresh: Tour?, used: Tour?
 }
 
 /// An app that has been opened and looked through, with a way back to every kind of screen it has.
 nonisolated struct Tour: Sendable { var engine: Engine; var screens: [String] }
+
+/// Something a page sent the script, and the data that page was showing.
+nonisolated struct Touch: Encodable, Sendable { var page: String; var event: String; var value: JSON; var data: JSON }
 
 /// Runs new code out of sight before anyone sees it. What goes wrong here goes back to the agent.
 nonisolated enum Checker {
@@ -31,19 +38,25 @@ nonisolated enum Checker {
   }
 
   /// Something the agent looked at while making the app, as "linear/list_issues".
-  struct Look: Sendable { var tool: String; var arguments: JSON; var text: String }
+  struct Look: Encodable, Sendable { var tool: String; var arguments: JSON; var text: String }
 
   /// Once as a stranger would open it, and once in use: with the data already on the phone, or the agent's sample if there is none.
-  /// `alone` leaves out the second, for code that has been through this before.
+  /// Then for a month. `alone` leaves out all but the first, for code that has been through this before.
   @concurrent static func check(code: String, state: String?, props: Props = Props(), alone: Bool = false) async -> Checked {
     async let used = alone ? nil : attempt(code, inUse: state, props)
     var result = await attempt(code, state: nil, props)
     // What goes wrong both times is worth saying once.
     if let used = await used {
       result.used = used.fresh
+      result.sent += used.sent
       result.problems += used.problems.filter { !result.problems.contains($0) }.map { "With \(state == nil ? "your sample" : "the person's saved") data: " + $0 }
     }
     if result.name.isEmpty && result.problems.isEmpty { result.problems.append("app({...}) needs a name.") }
+    guard !alone, result.fresh != nil, !Source(code).isWeb, !result.problems.contains(where: { $0.contains(Script.hung.message) }) else { return result }
+    // Trying each control once has already found some of what a month does.
+    for finding in await Month.live(code: code, state: state, props: props, sent: result.sent) where !result.problems.contains(where: { $0.contains(finding.cause) }) {
+      if finding.sure { result.problems.append(finding.told) } else { result.doubts.append(finding.told) }
+    }
     return result
   }
 
@@ -73,7 +86,7 @@ nonisolated enum Checker {
       try desk.answer(engine)
       let rehearsal = try engine.rehearse()
       result.fresh = Tour(engine: engine, screens: rehearsal.screens)
-      let pages = rehearsal.pages.isEmpty ? [] : await PageCheck.problems(rehearsal.pages, code: code, engine: engine) { try desk.answer(engine) }
+      let pages = rehearsal.pages.isEmpty ? [] : await PageCheck.problems(rehearsal.pages, code: code, engine: engine, sent: &result.sent) { try desk.answer(engine) }
       result.problems = rehearsal.problems + desk.complaints + pages
       if state == nil { result.problems += Theme(info["theme"]).problems + symbolProblems(in: first, icon: result.symbol) + offlineProblems(code) }
     } catch { result.problems.append(error.localizedDescription) }

@@ -167,6 +167,17 @@ struct SittingTests {
     #expect(judge.heard.count == 3 && judge.heard[2].last?.text.contains("after your changes") == true)
   }
 
+  private let idle = "app({ name: \"Ok\", icon: { symbol: \"plus\" }, view: () => Screen(\"Ok\", Text(\"one\"), Button(\"Go\", () => {})) })"
+
+  /// They're only brought up once, and never cost a round of their own when there are pictures to send.
+  @Test func oddThingsGoAlongWithThePictures() async throws {
+    let judge = Judge([.success(reply(idle)), .success(reply(idle.replacing("one", with: "two"), "Larger.")), .success("Looks good.")])
+    #expect(try await make(judge).retouched == "Larger.")
+    let said = judge.heard.compactMap(\.last)
+    #expect(said.map { $0.text.contains("never does anything") } == [false, true, false])
+    #expect(said.map(\.pictures.count) == [0, 1, 1])
+  }
+
   @Test func itStopsAfterTwoLooks() async throws {
     let judge = Judge(["one", "two", "three", "four"].map { .success(reply(code($0))) })
     #expect(try await make(judge).code == code("three"))
