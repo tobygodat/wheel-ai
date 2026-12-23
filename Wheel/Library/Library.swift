@@ -116,9 +116,11 @@ import SwiftUI
 
   // MARK: Making and changing
 
+  private static func newID() -> String { UUID().uuidString.prefix(8).lowercased() }
+
   /// Starts a new app and returns its id straight away, so there is somewhere to watch it take shape.
   func make(_ request: String, with agent: any Agent) -> String {
-    let id = UUID().uuidString.prefix(8).lowercased()
+    let id = Self.newID()
     start(Job(id: id, request: request, isNew: true, sees: agent.sees), Maker.Job(request: request), agent)
     return id
   }
@@ -355,6 +357,27 @@ import SwiftUI
     app.symbol = UIImage(systemName: checked.symbol) == nil ? "app.dashed" : checked.symbol
     let color = Palette.tint(checked.color) == nil ? "gray" : checked.color
     app.color = app.arrangement?.color?.over(color) ?? color
+  }
+
+  // MARK: To and from other phones
+
+  /// The version in use, for someone else.
+  func parcel(_ id: String) -> Parcel? {
+    guard let app = self[id], let code = code(id, app.current) else { return nil }
+    return Parcel(name: app.name, symbol: app.symbol, color: app.color, code: code, arrangement: app.arrangement?.known(in: code), choice: app.chosenIcon, pot: app.pot)
+  }
+
+  /// Adds an app from someone else as a new one, if it opens here, and returns its id. It starts with no data and no permissions.
+  func install(_ parcel: Parcel) async throws -> String {
+    let checked = await Checker.check(code: parcel.code, state: nil, alone: true)
+    try Task.checkCancellation()
+    guard !checked.name.isEmpty else { throw Problem(message: "This app doesn't open. Ask whoever sent it for a newer copy.") }
+    let id = Self.newID()
+    try add(.init(code: parcel.code, note: "", checked: checked), to: id, request: "An app someone sent you")
+    if let arrangement = parcel.arrangement { keep(arrangement, for: id) }
+    if let pot = parcel.pot { fire(pot, for: id) }
+    if let choice = parcel.choice { choose(choice, for: id) }
+    return id
   }
 
   // MARK: By hand

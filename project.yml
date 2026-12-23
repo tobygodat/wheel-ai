@@ -28,6 +28,18 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
+        # Files only shows a blank preview of a .wheel file without this. It's read where it is, and never written to.
+        LSSupportsOpeningDocumentsInPlace: true
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.tobygodat.wheel.app
+            UTTypeDescription: wheel.ai app
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification: { public.filename-extension: [wheel] }
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: wheel.ai app
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.tobygodat.wheel.app]
         LSApplicationCategoryType: public.app-category.productivity
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

@@ -31,6 +31,7 @@ A page can't reach the network, keep anything, or open a link without a tap. Its
 | `Wheel/Clay` | The pottery wheel, drawn with Metal |
 | `Wheel/Connectors` | Signs in to services such as Linear and Notion, and runs their tools for your apps |
 | `Wheel/Library` | Stores each app's code versions separately from its data, and lets one app read another's |
+| `Wheel/Sharing` | Sends an app to another phone, and takes one in |
 | `Wheel/Reminders` | Sends the notifications apps ask for, on time and with the apps closed |
 | `Wheel/HomeScreen` | Lets Shortcuts open an app directly, which is how icons work |
 
@@ -101,6 +102,12 @@ To add a service to the list, give it a line in `Connector.known`. It has to let
 ![An app called Per Day asking to read Till Payday, the four bills it brought in, and the amount left to spend each day](assets/neighbors.png)
 
 While it makes the new app, the agent doesn't see what's in the others. It gets their names and what you asked for when you made them, and made-up data in the same shape to write against. What the new app then keeps for itself is like anything else saved in it: ask for a change later, and the start of it goes to the agent. If one of the others has read from a service your agent isn't allowed to look at, the app that reads it is treated the same way.
+
+## Sharing
+
+**Send a copy**, under Share in an app's menu, sends the app as a `.wheel` file through Messages, AirDrop or anything else. It has the code, the icon and what you arranged by hand. What you saved in it stays with you. Whoever opens it gets an app of their own, which starts empty and with no permissions, and which their agent can change.
+
+![The Share page of a trivia scoreboard, and the same app arriving on another phone with a button to add it](assets/sending.png)
 
 ## Build
 

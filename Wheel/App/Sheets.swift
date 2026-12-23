@@ -44,7 +44,7 @@ struct VersionsView: View {
       }
       .navigationTitle(app.name).navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-    }.presentationDetents([.medium, .large])
+    }.presentationDetents([.medium, .large]).presentationBackground(Color(uiColor: .systemGroupedBackground))
   }
 }
 
